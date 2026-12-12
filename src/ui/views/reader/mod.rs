@@ -12,7 +12,7 @@ use crate::{
         theme::{CONTENT_EDGE, Theme},
     },
 };
-pub use html_cache::{HtmlCache, HtmlImage};
+pub use html_cache::{HtmlCache, HtmlImage, HtmlView};
 use html_body::HtmlBody;
 use toolbar::ReaderToolbar;
 
@@ -21,7 +21,7 @@ use toolbar::ReaderToolbar;
 pub struct Reader {
     message: Option<Message>,
     width: f32,
-    html: Option<HtmlImage>,
+    html: HtmlView,
     on_close: Handler,
 }
 
@@ -31,13 +31,13 @@ impl Reader {
         Self {
             message,
             width,
-            html: None,
+            html: HtmlView::Absent,
             on_close,
         }
     }
 
-    /// Rendered HTML body; without it the plain text is shown.
-    pub fn html(mut self, html: Option<HtmlImage>) -> Self {
+    /// State of the HTML body; without one the plain text is shown.
+    pub fn html(mut self, html: HtmlView) -> Self {
         self.html = html;
         self
     }
@@ -120,8 +120,13 @@ impl RenderOnce for Reader {
                         ),
                 )
                 .child(match self.html {
-                    Some(html) => HtmlBody::new(html).into_any_element(),
-                    None => div()
+                    HtmlView::Ready(html) => HtmlBody::new(html).into_any_element(),
+                    HtmlView::Loading => div()
+                        .text_size(px(13.))
+                        .text_color(muted)
+                        .child("Loading…")
+                        .into_any_element(),
+                    HtmlView::Absent => div()
                         .flex()
                         .flex_col()
                         .gap_3()

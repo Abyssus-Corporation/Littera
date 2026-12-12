@@ -125,6 +125,7 @@ impl Render for RootView {
         let html = self.html_cache.get(
             reader_message.as_ref(),
             Reader::body_width(reader_width),
+            |view: &mut Self| &mut view.html_cache,
             window,
             cx,
         );
