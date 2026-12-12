@@ -1,15 +1,24 @@
+use std::sync::Arc;
+
+/// Unique across accounts: IMAP UIDs are only unique within one mailbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MessageId {
+    pub account: u32,
+    pub uid: u32,
+}
+
 /// A mail message as the UI needs it. Plain data: no UI or protocol types.
 #[derive(Clone, Debug)]
 pub struct Message {
-    pub id: u32,
+    pub id: MessageId,
     pub sender_name: String,
     pub sender_email: String,
     pub subject: String,
     pub preview: String,
     pub body: String,
     /// HTML version of the body, preferred over `body` when present.
-    pub html: Option<String>,
-    /// Already formatted for display (e.g. "9:41", "Yesterday").
-    pub received: String,
+    pub html: Option<Arc<str>>,
+    /// Unix time, in seconds.
+    pub received: i64,
     pub unread: bool,
 }

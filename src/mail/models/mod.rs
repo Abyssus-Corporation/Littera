@@ -1,3 +1,5 @@
+mod account;
 mod message;
 
-pub use message::Message;
+pub use account::{Account, AccountScope, ImapSettings};
+pub use message::{Message, MessageId};

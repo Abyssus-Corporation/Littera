@@ -10,7 +10,7 @@
 <img alt="ui" src="https://img.shields.io/badge/ui-GPUI-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
 <img alt="html" src="https://img.shields.io/badge/html-Blitz-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
 <img alt="platforms" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
-<img alt="version" src="https://img.shields.io/badge/version-0.3.0-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
+<img alt="version" src="https://img.shields.io/badge/version-0.4.0-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
 <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
 
 </div>
@@ -22,7 +22,7 @@
 **Littera** (Latin for *letter*) is a desktop email client built on [GPUI](https://gpui.rs), with no web stack underneath.
 
 > [!IMPORTANT]
-> Littera is at an early stage. The interface works, but there is **no account support yet**: every message you see is sample data.
+> Littera is at an early stage. It signs in over IMAP and reads the inbox, but it **cannot send mail** yet, and it has not been tried against many providers.
 
 ---
 
@@ -36,7 +36,10 @@ app        startup, window, key bindings, native chrome
       ▼
 ui         theme ─ generic components ─ mail views
       │
-      ├──────────────► mail    plain message models (IMAP/SMTP to come)
+      ├──► state     accounts and inboxes, as the views see them
+      │       │
+      │       ├──► mail      models, IMAP, MIME parser, one thread per account
+      │       └──► accounts  settings on disk, passwords in the OS keychain
       │
       └──────────────► html    HTML → bitmap, independent of the UI toolkit
                                Blitz (layout) + Vello CPU (paint)
@@ -48,9 +51,10 @@ Generic components know nothing about email, and the renderer knows nothing abou
 
 ## ✨ What it does today
 
+- **IMAP accounts** — several at once or one at a time, over TLS only, with passwords in the system keychain.
 - **Native interface** — floating sidebar and an inbox with the reader beside the message list.
 - **HTML mail without a webview** — tables, floats and inline styles rendered by Blitz.
-- **Private by default** — scripts never run and remote resources are never fetched, tracking pixels included.
+- **Private by default** — scripts never run, and remote images (tracking pixels included) are only fetched when you ask.
 - **Light and dark** — off-white and graphite themes that follow the system.
 - **At home on macOS** — traffic lights inside the sidebar and native window corners.
 - **Smooth resizing** — HTML is rendered off the UI thread.
@@ -63,13 +67,17 @@ Generic components know nothing about email, and the renderer knows nothing abou
 | --- | --- | --- |
 | Show or hide the sidebar | `⌘ B` | `Ctrl B` |
 | Close the open message | `Esc` | `Esc` |
+| Zoom in / out / reset | `⌘ +` `⌘ -` `⌘ 0` | `Ctrl +` `Ctrl -` `Ctrl 0` |
+| Expand the reader over the list | `⌘ ⇧ F` | `Ctrl Shift F` |
 
 ---
 
 ## 🚧 Known limitations
 
+- Only password sign-in: no OAuth, so Microsoft accounts do not work. Gmail and iCloud need an app password.
+- Only the newest 50 messages of the inbox; other folders are not listed yet, and nothing is cached on disk.
 - HTML mail is drawn as an image: links cannot be clicked and text cannot be selected.
-- Remote images are not shown.
+- Loading remote images fetches all of them, including any tracking pixel.
 - Very long HTML messages are cut off.
 - Search and most toolbar buttons are visual only.
 - Windows support has not been tested yet.
@@ -87,11 +95,13 @@ Littera/
 │   │   ├── theme/        Colour and metric tokens
 │   │   ├── components/   Reusable widgets
 │   │   └── views/        Sidebar, message list, reader
-│   ├── mail/             Message models and sample data
+│   ├── state/            Shared application state
+│   ├── mail/             Models, IMAP, parser, background engine
+│   ├── accounts/         Account list and keychain
+│   ├── config/           Where files live on each system
+│   ├── i18n/             Interface text
 │   ├── html/             HTML email renderer
-│   ├── accounts/         Planned
-│   ├── storage/          Planned
-│   └── config/           Planned
+│   └── storage/          Planned
 │
 ├── CHANGELOG.md
 └── Cargo.toml
@@ -120,6 +130,7 @@ cd Littera
 ```sh
 cargo run              # Debug build (dependencies are optimised)
 cargo run --release    # Release build
+cargo test             # Protocol, formatting and sign-in form tests
 ```
 
 The first build takes a few minutes.
@@ -130,9 +141,11 @@ The first build takes a few minutes.
 
 - [x] Application shell, themes and animations
 - [x] HTML email rendering
-- [ ] Text input (search and account setup)
-- [ ] Data layer between the interface and mail sources
-- [ ] Accounts and IMAP
+- [x] Text input and account setup
+- [x] Data layer between the interface and mail sources
+- [x] Accounts and IMAP
+- [ ] OAuth sign-in
+- [ ] Folders and search
 - [ ] Sending over SMTP
 - [ ] Local storage and offline cache
 - [ ] Clickable links, text selection and opt-in remote images

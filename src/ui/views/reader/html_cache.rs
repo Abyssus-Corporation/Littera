@@ -1,16 +1,22 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
-use gpui::{AppContext, Context, RenderImage, Task, Window};
+use gpui::{Context, RenderImage, Task, Window};
 use image::{Frame, RgbaImage};
 
-use crate::{html, mail::models::Message};
+use crate::{
+    html::{Drawing, RenderThread, Request, STRIP_HEIGHT},
+    mail::models::{Message, MessageId},
+};
 
 /// A rendered HTML body and its size in logical points.
 #[derive(Clone)]
 pub struct HtmlImage {
-    pub image: Arc<RenderImage>,
+    /// Top to bottom, with each strip's height.
+    pub strips: Arc<[(Arc<RenderImage>, f32)]>,
     pub width: f32,
     pub height: f32,
+    /// Reader width it was drawn for; wider than that means it scrolls sideways.
+    pub drawn_for: f32,
 }
 
 /// What the reader can show for the current message.
@@ -23,32 +29,34 @@ pub enum HtmlView {
     Ready(HtmlImage),
 }
 
-/// What a bitmap was drawn for.
-#[derive(Clone, Copy, PartialEq)]
-struct Key {
-    message: u32,
-    width: u32,
-    scale_percent: u32,
+/// The thread drawing the current message.
+struct Session {
+    message: MessageId,
+    images: bool,
+    thread: RenderThread,
+    /// Last request: width in points, scale and zoom in percent.
+    requested: (u32, u32, u32),
+    _listener: Task<()>,
 }
 
-/// Renders HTML bodies off the UI thread and keeps the last one.
+/// Draws HTML bodies off the UI thread and keeps the last bitmap.
 #[derive(Default)]
 pub struct HtmlCache {
-    shown: Option<(Key, HtmlImage)>,
-    /// Render in flight. Replacing it drops the task, which discards its result.
-    pending: Option<(Key, Task<()>)>,
+    shown: Option<(MessageId, HtmlImage)>,
+    session: Option<Session>,
+    /// Message whose HTML could not be drawn; its plain text is shown instead.
+    failed: Option<MessageId>,
 }
 
 impl HtmlCache {
-    /// How long the width must hold still before redrawing, so live resizing stays smooth.
-    const RESIZE_DEBOUNCE: Duration = Duration::from_millis(150);
-
-    /// Never blocks: returns what is available now and schedules a render when it is stale.
-    /// `access` finds this cache inside the owning view once the render finishes.
+    /// Never blocks: returns what is available now and asks for a redraw when it is stale.
+    /// `access` finds this cache inside the owning view once a drawing arrives.
     pub fn get<V: 'static>(
         &mut self,
         message: Option<&Message>,
         width: f32,
+        images: bool,
+        zoom: f32,
         access: fn(&mut V) -> &mut HtmlCache,
         window: &mut Window,
         cx: &mut Context<V>,
@@ -56,61 +64,94 @@ impl HtmlCache {
         let Some((message, source)) = message.and_then(|m| Some((m.id, m.html.as_ref()?))) else {
             return HtmlView::Absent;
         };
-        let scale = window.scale_factor();
-        let key = Key {
-            message,
-            width: width as u32,
-            scale_percent: (scale * 100.0) as u32,
-        };
-
-        // While resizing, the previous bitmap of the same message stays on screen.
-        let current = self
-            .shown
-            .as_ref()
-            .filter(|(shown, _)| shown.message == message);
-        let view = match current {
-            Some((_, image)) => HtmlView::Ready(image.clone()),
-            None => HtmlView::Loading,
-        };
-
-        if current.is_some_and(|(shown, _)| *shown == key) {
-            self.pending = None;
-        } else if self.pending.as_ref().is_none_or(|(pending, _)| *pending != key) {
-            let delay = current.map(|_| Self::RESIZE_DEBOUNCE);
-            let source = source.clone();
-            let task = cx.spawn_in(window, async move |view, cx| {
-                if let Some(delay) = delay {
-                    cx.background_executor().timer(delay).await;
-                }
-                let bitmap = cx
-                    .background_spawn(async move { html::render(&source, width, scale) })
-                    .await;
-
-                view.update_in(cx, |view, window, cx| {
-                    let cache = access(view);
-                    let image = bitmap.and_then(|bitmap| {
-                        let (w, h) = (bitmap.width, bitmap.height);
-                        // Already BGRA; `RgbaImage` is only the container GPUI takes.
-                        let buffer = RgbaImage::from_raw(w, h, bitmap.pixels)?;
-                        Some(HtmlImage {
-                            image: Arc::new(RenderImage::new(vec![Frame::new(buffer)])),
-                            width: w as f32 / scale,
-                            height: h as f32 / scale,
-                        })
-                    });
-                    if let Some(image) = image {
-                        if let Some((_, old)) = cache.shown.replace((key, image)) {
-                            cx.drop_image(old.image, Some(window));
-                        }
-                        cache.pending = None;
-                        cx.notify();
-                    }
-                })
-                .ok();
-            });
-            self.pending = Some((key, task));
+        if self.failed == Some(message) {
+            return HtmlView::Absent;
         }
 
-        view
+        let current = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.message == message && s.images == images);
+        if !current {
+            let (thread, drawings) = RenderThread::spawn(source.clone(), images);
+            let listener = cx.spawn_in(window, async move |view, cx| {
+                while let Ok(drawing) = drawings.recv().await {
+                    let applied = view.update_in(cx, |view, window, cx| {
+                        access(view).apply(message, drawing, window, cx);
+                        cx.notify();
+                    });
+                    if applied.is_err() {
+                        break;
+                    }
+                }
+            });
+            self.session = Some(Session {
+                message,
+                images,
+                thread,
+                requested: (0, 0, 0),
+                _listener: listener,
+            });
+        }
+
+        let scale = window.scale_factor();
+        let size = (
+            width as u32,
+            (scale * 100.0) as u32,
+            (zoom * 100.0) as u32,
+        );
+        if let Some(session) = &mut self.session
+            && session.requested != size
+        {
+            session.requested = size;
+            session.thread.draw(Request { width, scale, zoom });
+        }
+
+        // An older size of the same message is shown, stretched, until the new one arrives.
+        match &self.shown {
+            Some((shown, image)) if *shown == message => HtmlView::Ready(image.clone()),
+            _ => HtmlView::Loading,
+        }
+    }
+
+    fn apply<V>(
+        &mut self,
+        message: MessageId,
+        drawing: Drawing,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        let Request { width, scale, .. } = drawing.request;
+        let image = drawing.bitmap.and_then(|bitmap| {
+            let w = bitmap.width;
+            let strips = bitmap
+                .strips
+                .into_iter()
+                .map(|pixels| {
+                    let rows = (pixels.len() / (w as usize * 4)) as u32;
+                    debug_assert!(rows <= STRIP_HEIGHT);
+                    // Already BGRA; `RgbaImage` is only the container GPUI takes.
+                    let buffer = RgbaImage::from_raw(w, rows, pixels)?;
+                    let image = Arc::new(RenderImage::new(vec![Frame::new(buffer)]));
+                    Some((image, rows as f32 / scale))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(HtmlImage {
+                strips: strips.into(),
+                width: w as f32 / scale,
+                height: bitmap.height as f32 / scale,
+                drawn_for: width,
+            })
+        });
+        match image {
+            Some(image) => {
+                if let Some((_, old)) = self.shown.replace((message, image)) {
+                    for (strip, _) in old.strips.iter() {
+                        cx.drop_image(strip.clone(), Some(window));
+                    }
+                }
+            }
+            None => self.failed = Some(message),
+        }
     }
 }

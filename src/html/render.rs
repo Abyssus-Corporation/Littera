@@ -1,72 +1,139 @@
+use std::sync::Arc;
+
 use anyrender::render_to_buffer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::DocumentConfig;
 use blitz_html::HtmlDocument;
 use blitz_paint::paint_scene;
-use blitz_traits::shell::{ColorScheme, Viewport};
+use blitz_traits::{
+    net::NetProvider,
+    shell::{ColorScheme, Viewport},
+};
 
-/// Opaque BGRA pixels of a rendered document.
+use super::{compat::flatten_gradient_text, remote::RemoteImages};
+
+/// Opaque BGRA pixels of a rendered document, cut into horizontal strips so that long
+/// messages fit in GPU textures.
 pub struct Bitmap {
     pub width: u32,
     pub height: u32,
-    pub pixels: Vec<u8>,
+    /// Top to bottom, each `STRIP_HEIGHT` rows except the last.
+    pub strips: Vec<Vec<u8>>,
 }
 
-/// Tallest bitmap produced, in pixels. Longer emails are cut off (needs tiling later).
-const MAX_HEIGHT: u32 = 8192;
+pub const STRIP_HEIGHT: u32 = 2048;
 
-/// Lays out `html` at `width` logical points and paints it at `scale`.
-///
-/// No network provider is configured, so remote images, fonts and stylesheets are never
-/// fetched (which also defeats tracking pixels). Scripts are not executed.
-pub fn render(html: &str, width: f32, scale: f32) -> Option<Bitmap> {
-    let width_px = (width * scale).round() as u32;
-    if width_px == 0 {
-        return None;
+/// Limits on the bitmap. Longer emails are cut off (needs viewport-only painting).
+const MAX_HEIGHT: u32 = 32_000;
+const MAX_PIXELS: u32 = 40_000_000;
+const MAX_WIDTH: u32 = 8192;
+
+/// Wide messages are shrunk to fit, but not past this: beyond it they scroll sideways.
+const MIN_FIT: f32 = 0.7;
+
+/// Widest layout honoured before the content is simply cut.
+const MAX_LAYOUT_WIDTH: f32 = 1600.0;
+
+/// A loaded message. Drawing it again at another width skips parsing and image decoding.
+pub struct Page {
+    document: HtmlDocument,
+    images: Option<Arc<RemoteImages>>,
+}
+
+impl Page {
+    /// Remote resources are only fetched with `load_images` (which is what tells senders
+    /// the message was opened). Scripts are never executed.
+    pub fn load(html: &str, load_images: bool) -> Self {
+        let images = load_images.then(|| Arc::new(RemoteImages::default()));
+        let document = HtmlDocument::from_html(
+            &flatten_gradient_text(html),
+            DocumentConfig {
+                net_provider: images
+                    .clone()
+                    .map(|images| images as Arc<dyn NetProvider>),
+                ..Default::default()
+            },
+        );
+        Self { document, images }
     }
 
-    let mut document = HtmlDocument::from_html(
-        html,
-        DocumentConfig {
-            // Email is authored for light backgrounds.
-            viewport: Some(Viewport::new(width_px, 1, scale, ColorScheme::Light)),
-            ..Default::default()
-        },
-    );
-    document.resolve_at_frame_time();
+    fn layout(&mut self, width_px: u32, scale: f32) {
+        // Email is authored for light backgrounds.
+        let viewport = Viewport::new(width_px, 1, scale, ColorScheme::Light);
+        self.document.set_viewport(viewport);
+        self.document.resolve_at_frame_time();
+    }
 
-    let content_height = document.root_element().final_layout().size.height;
-    let height_px = ((content_height * scale).ceil() as u32).clamp(1, MAX_HEIGHT);
-
-    let mut pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
-        |scene| {
-            paint_scene(
-                scene,
-                &mut document,
-                f64::from(scale),
-                width_px,
-                height_px,
-                0,
-                0,
-            )
-        },
-        width_px,
-        height_px,
-    );
-
-    // Premultiplied RGBA over a white page, swapped to the BGRA order GPUI expects.
-    for pixel in pixels.chunks_exact_mut(4) {
-        let background = 255 - pixel[3];
-        for channel in &mut pixel[..3] {
-            *channel = channel.saturating_add(background);
+    /// Draws for a reader `width` points wide on a screen of density `scale`.
+    ///
+    /// Like a browser, `zoom` reflows content that can reflow. Content with a width of its
+    /// own is shrunk to fit and then zoomed, becoming wider than the reader if need be.
+    pub fn draw(&mut self, width: f32, scale: f32, zoom: f32) -> Option<Bitmap> {
+        let mut width_px = (width * scale).round() as u32;
+        if width_px == 0 {
+            return None;
         }
-        pixel[3] = 255;
-        pixel.swap(0, 2);
-    }
 
-    Some(Bitmap {
-        width: width_px,
-        height: height_px,
-        pixels,
-    })
+        let mut paint_scale = scale * zoom;
+        self.layout(width_px, paint_scale);
+        if let Some(images) = self.images.clone() {
+            // A few rounds: a stylesheet can ask for more resources.
+            for _ in 0..3 {
+                if !images.fetch_pending() {
+                    break;
+                }
+                self.document.resolve_at_frame_time();
+            }
+        }
+
+        // Blitz reports overflow in device pixels.
+        let overflow = self.document.root_element().scrollable_overflow().width() as f32;
+        let natural_width = overflow / paint_scale;
+        if natural_width > width / zoom + 1.0 {
+            let natural_width = natural_width.min(MAX_LAYOUT_WIDTH);
+            let fit = (width / natural_width).clamp(MIN_FIT, 1.0);
+            paint_scale = scale * fit * zoom;
+            width_px = ((natural_width * paint_scale).round() as u32).min(MAX_WIDTH);
+            self.layout(width_px, paint_scale);
+        }
+        let scale = paint_scale;
+
+        let document = &mut self.document;
+        let content_height = document.root_element().final_layout().size.height;
+        let max_height = MAX_HEIGHT.min(MAX_PIXELS / width_px);
+        let height_px = ((content_height * scale).ceil() as u32).clamp(1, max_height);
+
+        let mut pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
+            |scene| {
+                paint_scene(
+                    scene,
+                    document,
+                    f64::from(scale),
+                    width_px,
+                    height_px,
+                    0,
+                    0,
+                )
+            },
+            width_px,
+            height_px,
+        );
+
+        // Premultiplied RGBA over a white page, swapped to the BGRA order GPUI expects.
+        for pixel in pixels.chunks_exact_mut(4) {
+            let background = 255 - pixel[3];
+            for channel in &mut pixel[..3] {
+                *channel = channel.saturating_add(background);
+            }
+            pixel[3] = 255;
+            pixel.swap(0, 2);
+        }
+
+        let strip = width_px as usize * 4 * STRIP_HEIGHT as usize;
+        Some(Bitmap {
+            width: width_px,
+            height: height_px,
+            strips: pixels.chunks(strip).map(<[u8]>::to_vec).collect(),
+        })
+    }
 }

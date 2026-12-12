@@ -17,6 +17,7 @@ impl SidebarGroup {
         }
     }
 
+    #[allow(dead_code)] // For the folder list, once folders come from the server.
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
         self

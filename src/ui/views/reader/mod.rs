@@ -1,44 +1,73 @@
+mod controls;
 mod html_body;
 mod html_cache;
 mod toolbar;
 
+use std::sync::Arc;
+
 use gpui::{App, FontWeight, ParentElement, RenderOnce, Window, div, prelude::*, px};
 
 use crate::{
+    i18n::t,
     mail::models::Message,
     ui::{
-        components::avatar::Avatar,
+        components::{avatar::Avatar, button::Button},
+        format,
         handler::Handler,
         theme::{CONTENT_EDGE, Theme},
     },
 };
+pub use controls::ViewControls;
 pub use html_cache::{HtmlCache, HtmlImage, HtmlView};
+use controls::zoom_pill;
 use html_body::HtmlBody;
 use toolbar::ReaderToolbar;
 
 /// Right column: actions toolbar and the open message (or an empty state).
 #[derive(IntoElement)]
 pub struct Reader {
-    message: Option<Message>,
+    message: Option<Arc<Message>>,
     width: f32,
     html: HtmlView,
     on_close: Handler,
+    controls: ViewControls,
+    on_show_sidebar: Option<Handler>,
+    /// Present while remote images are blocked.
+    on_load_images: Option<Handler>,
 }
 
 impl Reader {
     /// `width` is fixed so the content does not reflow while the column animates open.
-    pub fn new(message: Option<Message>, width: f32, on_close: Handler) -> Self {
+    pub fn new(
+        message: Option<Arc<Message>>,
+        width: f32,
+        on_close: Handler,
+        controls: ViewControls,
+    ) -> Self {
         Self {
             message,
             width,
             html: HtmlView::Absent,
             on_close,
+            controls,
+            on_show_sidebar: None,
+            on_load_images: None,
         }
     }
 
     /// State of the HTML body; without one the plain text is shown.
     pub fn html(mut self, html: HtmlView) -> Self {
         self.html = html;
+        self
+    }
+
+    pub fn on_show_sidebar(mut self, handler: Option<Handler>) -> Self {
+        self.on_show_sidebar = handler;
+        self
+    }
+
+    pub fn on_load_images(mut self, handler: Option<Handler>) -> Self {
+        self.on_load_images = handler;
         self
     }
 
@@ -51,9 +80,10 @@ impl Reader {
 
 impl RenderOnce for Reader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let zoom = self.controls.zoom;
+        let pill = self.message.is_some().then(|| zoom_pill(&self.controls, cx));
         let theme = cx.global::<Theme>();
         let (muted, border) = (theme.muted_foreground, theme.border);
-
         let content = match self.message {
             Some(message) => div()
                 .id("reader-body")
@@ -70,7 +100,11 @@ impl RenderOnce for Reader {
                     div()
                         .text_size(px(22.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(message.subject.clone()),
+                        .child(if message.subject.is_empty() {
+                            t().no_subject.to_string()
+                        } else {
+                            message.subject.clone()
+                        }),
                 )
                 .child(
                     div()
@@ -107,7 +141,7 @@ impl RenderOnce for Reader {
                                                 .flex_none()
                                                 .text_size(px(12.))
                                                 .text_color(muted)
-                                                .child(message.received.clone()),
+                                                .child(format::received(message.received)),
                                         ),
                                 )
                                 .child(
@@ -115,23 +149,38 @@ impl RenderOnce for Reader {
                                         .truncate()
                                         .text_size(px(12.))
                                         .text_color(muted)
-                                        .child(format!("{} · to me", message.sender_email)),
+                                        .child((t().sent_to_me)(&message.sender_email)),
                                 ),
                         ),
                 )
+                .children(self.on_load_images.map(|load| {
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(muted)
+                                .child(t().images_blocked),
+                        )
+                        .child(Button::new(t().load_images, load))
+                }))
                 .child(match self.html {
-                    HtmlView::Ready(html) => HtmlBody::new(html).into_any_element(),
+                    HtmlView::Ready(html) => HtmlBody::new(html, Self::body_width(self.width)).into_any_element(),
                     HtmlView::Loading => div()
                         .text_size(px(13.))
                         .text_color(muted)
-                        .child("Loading…")
+                        .child(t().loading)
                         .into_any_element(),
                     HtmlView::Absent => div()
                         .flex()
                         .flex_col()
                         .gap_3()
-                        .text_size(px(14.))
-                        .line_height(px(22.))
+                        .text_size(px(14. * zoom))
+                        .line_height(px(22. * zoom))
                         .children(message.body.split("\n\n").map(|p| div().child(p.to_string())))
                         .into_any_element(),
                 })
@@ -143,7 +192,7 @@ impl RenderOnce for Reader {
                 .justify_center()
                 .text_size(px(13.))
                 .text_color(muted)
-                .child("No message selected")
+                .child(t().no_message_selected)
                 .into_any_element(),
         };
 
@@ -154,9 +203,19 @@ impl RenderOnce for Reader {
             .flex_none()
             .w(px(self.width))
             .h_full()
-            .border_l_1()
-            .border_color(border)
-            .child(ReaderToolbar::new(self.on_close))
+            .relative()
+            .when(!self.controls.expanded, |reader| {
+                reader.border_l_1().border_color(border)
+            })
+            .child(
+                ReaderToolbar::new(
+                    self.on_close,
+                    self.controls.expanded,
+                    self.controls.on_toggle_expanded.clone(),
+                )
+                .on_show_sidebar(self.on_show_sidebar),
+            )
             .child(content)
+            .children(pill)
     }
 }

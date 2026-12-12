@@ -11,6 +11,8 @@ pub struct Inbox {
     reader_open: bool,
     reader_epoch: usize,
     reader_width: f32,
+    /// The reader takes the list's place.
+    expanded: bool,
 }
 
 impl Inbox {
@@ -27,7 +29,15 @@ impl Inbox {
             reader_open,
             reader_epoch,
             reader_width,
+            expanded: false,
         }
+    }
+}
+
+impl Inbox {
+    pub fn expanded(mut self, expanded: bool) -> Self {
+        self.expanded = expanded;
+        self
     }
 }
 
@@ -38,7 +48,7 @@ impl RenderOnce for Inbox {
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(self.list)
+            .when(!self.expanded, |inbox| inbox.child(self.list))
             .child(
                 Reveal::new("reader", self.reader_open, self.reader_epoch, self.reader_width)
                     .gap(0.0)

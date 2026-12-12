@@ -4,6 +4,26 @@ All notable changes to Littera are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/). Until 1.0.0, any release may break things.
 
+## [0.4.0] - 2026-12-12
+
+### Added
+
+- Sign-in screen and IMAP accounts over TLS; the newest 50 inbox messages of each account.
+- Passwords kept in the macOS Keychain or Windows Credential Manager.
+- One background thread per account, checking for mail every minute.
+- Account switcher at the bottom of the sidebar, with "All accounts", adding and signing out.
+- Opening a message marks it as read on the server.
+- HTML mail follows the window while resizing and is redrawn without loading again.
+- Reading zoom (50% to 300%), remembered between launches, and an expanded reader that covers
+  the message list.
+- "Load images" button for a message's remote images, which stay blocked until then.
+- Wide HTML mail is shrunk to fit the reader, and gradient-coloured text is shown.
+- Text input component, refresh button and interface text in an `i18n` module (English).
+
+### Removed
+
+- Sample messages and sample folders.
+
 ## [0.3.0] - 2026-12-12
 
 ### Changed

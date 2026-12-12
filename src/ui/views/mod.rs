@@ -1,4 +1,6 @@
+pub mod account_switcher;
 mod inbox;
+pub mod onboarding;
 mod mailbox_sidebar;
 pub mod message_list;
 pub mod reader;

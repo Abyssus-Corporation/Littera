@@ -1,6 +1,6 @@
 [package]
 name = "littera"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "GPL-3.0-only"
 
@@ -18,6 +18,23 @@ anyrender = "0.16"
 anyrender_vello_cpu = "0.20"
 image = { version = "0.25", default-features = false }
 
+# Mail: IMAP over the system TLS stack, MIME parsing and local dates.
+imap = { version = "=3.0.0-alpha.15", default-features = false }
+native-tls = "0.2"
+mail-parser = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+# Accounts: passwords live in the OS keychain, settings in the config directory.
+keyring = "4"
+directories = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Threads and text input.
+async-channel = "2"
+unicode-segmentation = "1"
+ureq = "3"
+
 # Native window chrome (macOS only).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -26,5 +43,8 @@ raw-window-handle = "0.6"
 
 # Optimise dependencies even in debug builds: layout, text and rasterising are far too slow
 # otherwise. Our own crate stays unoptimised, so rebuilds remain quick.
+[dev-dependencies]
+gpui = { version = "0.3.0", features = ["test-support"] }
+
 [profile.dev.package."*"]
 opt-level = 3

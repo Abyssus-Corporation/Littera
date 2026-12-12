@@ -1,38 +1,57 @@
-use std::rc::Rc;
+use std::{collections::HashSet, rc::Rc};
 
-use gpui::{Context, FocusHandle, Focusable, Window, div, prelude::*};
+use gpui::{AppContext, Context, Entity, FocusHandle, Focusable, Window, div, prelude::*};
 
 use crate::{
-    mail::{models::Message, sample::sample_messages},
+    i18n::t,
+    config::settings::{self, Settings},
+    mail::models::{AccountScope, MessageId},
+    state::{InboxStatus, MailState, SignedIn},
     ui::{
-        actions::{CloseReader, ROOT_CONTEXT, ToggleSidebar},
+        actions::{
+            CloseReader, ROOT_CONTEXT, ToggleExpanded, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset,
+        },
         components::{reveal::Reveal, sidebar::Sidebar},
+        format::mail_error,
         handler::Handler,
         theme::Theme,
         views::{
             Inbox, MailboxSidebar, MessageList, Reader,
-            reader::HtmlCache,
+            account_switcher::{AccountMenu, AccountPopover, AccountTrigger, PickHandler},
             message_list::SelectHandler,
+            onboarding::{LoginDismissed, LoginForm},
+            reader::{HtmlCache, ViewControls},
         },
     },
 };
 
-/// Window root: the floating sidebar and the inbox panel (message list + reader).
+/// Window root: the sign-in screen, or the floating sidebar and the inbox panel.
 ///
 /// `*_epoch` counters restart the open/close animation of the matching column: 0 means
 /// "never toggled" (no animation on startup).
 pub struct RootView {
-    messages: Vec<Message>,
+    state: Entity<MailState>,
+    login: Entity<LoginForm>,
+    /// The sign-in screen was opened from the account menu.
+    adding_account: bool,
+    scope: AccountScope,
+    account_menu_open: bool,
+    account_menu_epoch: usize,
     /// Message highlighted in the list; `None` when the reader is closed.
-    selected: Option<u32>,
+    selected: Option<MessageId>,
     /// Message shown by the reader. Kept after closing so the content stays during the slide-out.
-    reader_message: Option<u32>,
+    reader_message: Option<MessageId>,
     reader_open: bool,
     reader_epoch: usize,
     sidebar_open: bool,
     sidebar_epoch: usize,
     focus_handle: FocusHandle,
     html_cache: HtmlCache,
+    /// Messages whose remote images the user asked for, until the app closes.
+    images_allowed: HashSet<MessageId>,
+    settings: Settings,
+    /// The open message covers the list too.
+    expanded: bool,
 }
 
 impl RootView {
@@ -40,8 +59,30 @@ impl RootView {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
 
+        let state = cx.new(MailState::new);
+        let login = cx.new(|cx| LoginForm::new(state.clone(), window, cx));
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&state, window, |this, _, event: &SignedIn, window, cx| {
+            this.switch_scope(AccountScope::Account(event.0), cx);
+            this.leave_login(window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&login, window, |this, _, _: &LoginDismissed, window, cx| {
+            this.leave_login(window, cx)
+        })
+        .detach();
+
+        if state.read(cx).accounts().is_empty() {
+            login.update(cx, |login, cx| login.reset(window, cx));
+        }
+
         Self {
-            messages: sample_messages(),
+            state,
+            login,
+            adding_account: false,
+            scope: AccountScope::All,
+            account_menu_open: false,
+            account_menu_epoch: 0,
             selected: None,
             reader_message: None,
             reader_open: false,
@@ -50,16 +91,66 @@ impl RootView {
             sidebar_epoch: 0,
             focus_handle,
             html_cache: HtmlCache::default(),
+            images_allowed: HashSet::new(),
+            settings: settings::load(),
+            expanded: false,
         }
     }
 
-    fn open_message(&mut self, id: u32, cx: &mut Context<Self>) {
+    fn change_zoom(&mut self, change: fn(&mut Settings), cx: &mut Context<Self>) {
+        change(&mut self.settings);
+        let settings = self.settings;
+        cx.background_spawn(async move {
+            if let Err(error) = settings::save(settings) {
+                eprintln!("could not save the settings: {error}");
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn toggle_expanded(&mut self, cx: &mut Context<Self>) {
+        self.expanded = !self.expanded;
+        cx.notify();
+    }
+
+    fn add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.account_menu_open = false;
+        self.adding_account = true;
+        self.login.update(cx, |login, cx| login.reset(window, cx));
+        cx.notify();
+    }
+
+    /// Returns to the inbox, dropping whatever was typed.
+    fn leave_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.adding_account = false;
+        self.state.update(cx, |state, cx| state.cancel_sign_in(cx));
+        self.login.update(cx, |login, cx| login.reset(window, cx));
+        // The focused input is about to disappear, and shortcuts need a focus.
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn sign_out(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_scope(AccountScope::All, cx);
+        self.reader_message = None;
+        self.images_allowed.retain(|message| message.account != id);
+        self.html_cache = HtmlCache::default();
+        self.state
+            .update(cx, |state, cx| state.remove_account(id, cx));
+        if self.state.read(cx).accounts().is_empty() {
+            self.login.update(cx, |login, cx| login.reset(window, cx));
+        }
+    }
+
+    fn open_message(&mut self, id: MessageId, cx: &mut Context<Self>) {
         self.selected = Some(id);
         self.reader_message = Some(id);
         if !self.reader_open {
             self.reader_open = true;
             self.reader_epoch += 1;
         }
+        self.state.update(cx, |state, cx| state.mark_read(id, cx));
         cx.notify();
     }
 
@@ -74,8 +165,42 @@ impl RootView {
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
+        self.account_menu_open = false;
         self.sidebar_epoch += 1;
         cx.notify();
+    }
+}
+
+impl RootView {
+    fn toggle_account_menu(&mut self, cx: &mut Context<Self>) {
+        self.account_menu_open = !self.account_menu_open;
+        self.account_menu_epoch += 1;
+        cx.notify();
+    }
+
+    fn close_account_menu(&mut self, cx: &mut Context<Self>) {
+        self.account_menu_open = false;
+        cx.notify();
+    }
+
+    fn switch_scope(&mut self, scope: AccountScope, cx: &mut Context<Self>) {
+        if self.scope != scope {
+            self.scope = scope;
+            // The open message may not belong to the new context.
+            self.close_reader(cx);
+        }
+        self.close_account_menu(cx);
+    }
+
+    /// Escape closes whatever is on top.
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.adding_account {
+            self.leave_login(window, cx);
+        } else if self.account_menu_open {
+            self.close_account_menu(cx);
+        } else {
+            self.close_reader(cx);
+        }
     }
 }
 
@@ -87,6 +212,25 @@ impl Focusable for RootView {
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<Theme>();
+        let (background, foreground) = (theme.background, theme.foreground);
+        let root = div()
+            .relative()
+            .flex()
+            .size_full()
+            .bg(background)
+            .text_color(foreground)
+            .track_focus(&self.focus_handle)
+            .key_context(ROOT_CONTEXT)
+            .on_action(
+                cx.listener(|this, _: &CloseReader, window, cx| this.dismiss(window, cx)),
+            );
+
+        let accounts = self.state.read(cx).accounts().to_vec();
+        if accounts.is_empty() || self.adding_account {
+            return root.child(self.login.clone());
+        }
+
         let view = cx.entity();
         let on_toggle_sidebar: Handler = {
             let view = view.clone();
@@ -100,59 +244,176 @@ impl Render for RootView {
             let view = view.clone();
             Rc::new(move |id, _, cx| view.update(cx, |this, cx| this.open_message(id, cx)))
         };
+        let on_toggle_menu: Handler = {
+            let view = view.clone();
+            Rc::new(move |_, cx| view.update(cx, |this, cx| this.toggle_account_menu(cx)))
+        };
+        let on_dismiss_menu: Handler = {
+            let view = view.clone();
+            Rc::new(move |_, cx| view.update(cx, |this, cx| this.close_account_menu(cx)))
+        };
+        let on_add_account: Handler = {
+            let view = view.clone();
+            Rc::new(move |window, cx| {
+                view.update(cx, |this, cx| this.add_account(window, cx))
+            })
+        };
+        let on_pick: PickHandler = {
+            let view = view.clone();
+            Rc::new(move |scope, _, cx| view.update(cx, |this, cx| this.switch_scope(scope, cx)))
+        };
+        let on_refresh: Handler = {
+            let (state, scope) = (self.state.clone(), self.scope);
+            Rc::new(move |_, cx| state.update(cx, |state, cx| state.refresh(scope, cx)))
+        };
+        // Signing out needs to know which account is meant.
+        let current = match self.scope {
+            AccountScope::Account(id) => Some(id),
+            AccountScope::All => (accounts.len() == 1).then(|| accounts[0].id),
+        };
+        let on_sign_out: Option<Handler> = current.map(|id| {
+            let view = view.clone();
+            Rc::new(move |window: &mut Window, cx: &mut gpui::App| {
+                view.update(cx, |this, cx| this.sign_out(id, window, cx))
+            }) as Handler
+        });
+
+        let state = self.state.read(cx);
+        let messages = state.messages(self.scope);
+        let notice = match state.status(self.scope) {
+            InboxStatus::Syncing => Some(t().syncing),
+            InboxStatus::Failed(error) => Some(mail_error(&error)),
+            InboxStatus::Ready => None,
+        };
+        let inbox_unread = messages.iter().filter(|m| m.unread).count() as u32;
+        let reader_message = self.reader_message.and_then(|id| {
+            state
+                .messages(AccountScope::Account(id.account))
+                .into_iter()
+                .find(|m| m.id == id)
+        });
+
+        let zoom_action = |change: fn(&mut Settings)| -> Handler {
+            let view = view.clone();
+            Rc::new(move |_, cx| view.update(cx, |this, cx| this.change_zoom(change, cx)))
+        };
+        let expanded = self.expanded && self.reader_open;
+        let controls = ViewControls {
+            zoom: self.settings.zoom,
+            expanded,
+            on_zoom_in: zoom_action(Settings::zoom_in),
+            on_zoom_out: zoom_action(Settings::zoom_out),
+            on_zoom_reset: zoom_action(|settings| settings.zoom = 1.0),
+            on_toggle_expanded: {
+                let view = view.clone();
+                Rc::new(move |_, cx| view.update(cx, |this, cx| this.toggle_expanded(cx)))
+            },
+        };
 
         // Reader width is the room left once the list has its minimum width.
         // Window padding, sidebar gap and the inbox panel border.
         let spacing = 8.0 * 2.0 + 8.0 + 2.0;
-        let reader_width = (f32::from(window.viewport_size().width)
-            - spacing
-            - Sidebar::WIDTH
-            - MessageList::MIN_WIDTH)
-            .max(320.0);
+        let viewport = f32::from(window.viewport_size().width);
+        let reader_width = if expanded {
+            // The whole inbox panel; the sidebar and its gap only when shown.
+            let sidebar = if self.sidebar_open {
+                Sidebar::WIDTH + 8.0
+            } else {
+                0.0
+            };
+            viewport - (8.0 * 2.0 + 2.0) - sidebar
+        } else {
+            (viewport - spacing - Sidebar::WIDTH - MessageList::MIN_WIDTH).max(320.0)
+        };
 
-        let reader_message = self
-            .reader_message
-            .and_then(|id| self.messages.iter().find(|m| m.id == id))
-            .cloned();
-
-        let list = MessageList::new("Inbox", self.messages.clone(), self.selected, on_select);
+        let list = MessageList::new(t().inbox, messages, self.selected, on_select, on_refresh)
+            .notice(notice);
         let list = if self.sidebar_open {
             list
         } else {
             list.on_show_sidebar(on_toggle_sidebar.clone())
         };
 
+        let remote = reader_message.as_ref().filter(|message| {
+            message.html.as_deref().is_some_and(|html| html.contains("https://"))
+        });
+        let load_images = remote.is_some_and(|m| self.images_allowed.contains(&m.id));
+        let on_load_images: Option<Handler> = remote.filter(|_| !load_images).map(|message| {
+            let (view, id) = (cx.entity(), message.id);
+            Rc::new(move |_: &mut Window, cx: &mut gpui::App| {
+                view.update(cx, |this, cx| {
+                    this.images_allowed.insert(id);
+                    cx.notify();
+                })
+            }) as Handler
+        });
+
         let html = self.html_cache.get(
-            reader_message.as_ref(),
+            reader_message.as_deref(),
             Reader::body_width(reader_width),
+            load_images,
+            self.settings.zoom,
             |view: &mut Self| &mut view.html_cache,
             window,
             cx,
         );
 
-        let theme = cx.global::<Theme>();
+        // Settings has no screen yet: it only closes the menu.
+        let account_menu = self.account_menu_open.then(|| {
+            AccountPopover::new(
+                AccountMenu::new(
+                    accounts.clone(),
+                    self.scope,
+                    on_pick,
+                    on_add_account,
+                    on_dismiss_menu.clone(),
+                )
+                .on_sign_out(on_sign_out),
+                self.account_menu_epoch,
+                on_dismiss_menu,
+            )
+        });
+        let account_trigger = AccountTrigger::new(
+            &accounts,
+            self.scope,
+            self.account_menu_open,
+            on_toggle_menu,
+        );
 
-        div()
-            .flex()
-            .size_full()
-            .p_2()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .track_focus(&self.focus_handle)
-            .key_context(ROOT_CONTEXT)
-            .on_action(cx.listener(|this, _: &CloseReader, _, cx| this.close_reader(cx)))
+        root.p_2()
+            .on_action(cx.listener(|this, _: &ToggleExpanded, _, cx| this.toggle_expanded(cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
+                this.change_zoom(Settings::zoom_in, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
+                this.change_zoom(Settings::zoom_out, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
+                this.change_zoom(|settings| settings.zoom = 1.0, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .child(
                 Reveal::new("sidebar", self.sidebar_open, self.sidebar_epoch, Sidebar::WIDTH)
                     .gap_after()
-                    .child(MailboxSidebar::new(on_toggle_sidebar)),
+                    .child(MailboxSidebar::new(
+                        on_toggle_sidebar.clone(),
+                        inbox_unread,
+                        account_trigger,
+                    )),
             )
             .child(Inbox::new(
                 list,
-                Reader::new(reader_message, reader_width, on_close).html(html),
+                Reader::new(reader_message, reader_width, on_close, controls)
+                    .on_show_sidebar(
+                        (expanded && !self.sidebar_open).then(|| on_toggle_sidebar.clone()),
+                    )
+                    .html(html)
+                    .on_load_images(on_load_images),
                 self.reader_open,
                 self.reader_epoch,
                 reader_width,
-            ))
+            )
+            .expanded(expanded))
+            .children(account_menu)
     }
 }

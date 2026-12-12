@@ -3,48 +3,58 @@ use gpui::{
     svg,
 };
 
-use crate::ui::{
-    components::{
-        icon_button::IconButton,
-        sidebar::{Sidebar, SidebarGroup, SidebarItem},
+use super::account_switcher::AccountTrigger;
+use crate::{
+    i18n::t,
+    ui::{
+        components::{
+            icon_button::IconButton,
+            sidebar::{Sidebar, SidebarGroup, SidebarItem},
+        },
+        handler::Handler,
+        icons::Icon,
+        theme::CONTENT_EDGE,
     },
-    handler::Handler,
-    icons::Icon,
-    theme::{CONTENT_EDGE, ROW_RADIUS, Theme},
 };
 
 /// The app's sidebar: mailbox navigation built from the generic `Sidebar` component.
 #[derive(IntoElement)]
 pub struct MailboxSidebar {
     on_toggle: Handler,
+    inbox_unread: u32,
+    account: AccountTrigger,
 }
 
 impl MailboxSidebar {
-    pub fn new(on_toggle: Handler) -> Self {
-        Self { on_toggle }
+    pub fn new(on_toggle: Handler, inbox_unread: u32, account: AccountTrigger) -> Self {
+        Self {
+            on_toggle,
+            inbox_unread,
+            account,
+        }
     }
 }
 
 impl RenderOnce for MailboxSidebar {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let inbox = SidebarItem::new(Icon::Inbox, t().inbox).active(true);
+        let inbox = match self.inbox_unread {
+            0 => inbox,
+            unread => inbox.count(unread),
+        };
+
         Sidebar::new()
             .header(header(self.on_toggle))
             .child(
                 SidebarGroup::new()
-                    .child(SidebarItem::new(Icon::Inbox, "Inbox").count(12).active(true))
-                    .child(SidebarItem::new(Icon::Star, "Starred"))
-                    .child(SidebarItem::new(Icon::Send, "Sent"))
-                    .child(SidebarItem::new(Icon::File, "Drafts").count(2))
-                    .child(SidebarItem::new(Icon::Archive, "Archive"))
-                    .child(SidebarItem::new(Icon::Trash, "Trash")),
+                    .child(inbox)
+                    .child(SidebarItem::new(Icon::Star, t().starred))
+                    .child(SidebarItem::new(Icon::Send, t().sent))
+                    .child(SidebarItem::new(Icon::File, t().drafts))
+                    .child(SidebarItem::new(Icon::Archive, t().archive))
+                    .child(SidebarItem::new(Icon::Trash, t().trash)),
             )
-            .child(
-                SidebarGroup::new()
-                    .label("Folders")
-                    .child(SidebarItem::new(Icon::Folder, "Work"))
-                    .child(SidebarItem::new(Icon::Folder, "Personal")),
-            )
-            .footer(footer())
+            .footer(self.account)
     }
 }
 
@@ -76,86 +86,4 @@ fn header(on_toggle: Handler) -> impl IntoElement {
                 }),
         )
         .child(IconButton::new(Icon::PanelLeft).on_click(on_toggle))
-}
-
-/// Account row. Placeholder until accounts exist.
-fn footer() -> impl IntoElement {
-    div().px_2().pb_2().child(AccountRow)
-}
-
-#[derive(IntoElement)]
-struct AccountRow;
-
-impl RenderOnce for AccountRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.global::<Theme>();
-        let (border, hover, selection, muted) = (
-            theme.border,
-            theme.hover,
-            theme.selection,
-            theme.muted_foreground,
-        );
-
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().h(px(1.)).mx_2().mb_1().bg(border))
-            .child(
-                div()
-                    .id("account-row")
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .h(px(44.))
-                    .pl(px(6.))
-                    .pr(px(10.))
-                    .rounded(px(ROW_RADIUS))
-                    .cursor_pointer()
-                    .hover(move |row| row.bg(hover))
-                    .active(move |row| row.bg(selection))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(26.))
-                            .flex_none()
-                            .rounded_full()
-                            .bg(border)
-                            .child(
-                                svg()
-                                    .path(Icon::User.asset_path())
-                                    .size(px(14.))
-                                    .text_color(muted),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .line_height(px(17.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child("Add account"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .line_height(px(15.))
-                                    .text_color(muted)
-                                    .child("Sign in to get started"),
-                            ),
-                    )
-                    .child(
-                        svg()
-                            .path(Icon::ChevronsUpDown.asset_path())
-                            .size(px(14.))
-                            .text_color(muted),
-                    ),
-            )
-    }
 }

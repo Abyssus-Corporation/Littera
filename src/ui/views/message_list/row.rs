@@ -1,22 +1,25 @@
+use std::sync::Arc;
+
 use gpui::{App, FontWeight, RenderOnce, Window, div, prelude::*, px};
 
 use super::SelectHandler;
 
 use crate::{
+    i18n::t,
     mail::models::Message,
-    ui::{components::avatar::Avatar, theme::{ROW_RADIUS, Theme}},
+    ui::{format, components::avatar::Avatar, theme::{ROW_RADIUS, Theme}},
 };
 
 /// One message in the list: avatar, sender, time, subject and preview.
 #[derive(IntoElement)]
 pub struct MessageRow {
-    message: Message,
+    message: Arc<Message>,
     selected: bool,
     on_select: SelectHandler,
 }
 
 impl MessageRow {
-    pub fn new(message: Message, selected: bool, on_select: SelectHandler) -> Self {
+    pub fn new(message: Arc<Message>, selected: bool, on_select: SelectHandler) -> Self {
         Self {
             message,
             selected,
@@ -31,19 +34,20 @@ impl RenderOnce for MessageRow {
         let (hover, selection, muted, accent) =
             (theme.hover, theme.selection, theme.muted_foreground, theme.accent);
         let on_select = self.on_select;
-        let Message {
-            id,
-            sender_name,
-            subject,
-            preview,
-            received,
-            unread,
-            ..
-        } = self.message;
+        let message = self.message;
+        let (id, unread) = (message.id, message.unread);
+        let sender_name = message.sender_name.clone();
+        let subject = if message.subject.is_empty() {
+            t().no_subject.to_string()
+        } else {
+            message.subject.clone()
+        };
+        let preview = message.preview.clone();
+        let received = format::received(message.received);
         let selected = self.selected;
 
         div()
-            .id(("message-row", id as usize))
+            .id(("message-row", u64::from(id.account) << 32 | u64::from(id.uid)))
             .on_click(move |_, window, cx| on_select(id, window, cx))
             .flex()
             .gap(px(10.))

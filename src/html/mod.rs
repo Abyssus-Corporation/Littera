@@ -1,5 +1,9 @@
 //! HTML email rendering, independent of the UI toolkit.
 
+mod compat;
+mod remote;
 mod render;
+mod thread;
 
-pub use render::render;
+pub use render::STRIP_HEIGHT;
+pub use thread::{Drawing, Request, RenderThread};
