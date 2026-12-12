@@ -1,0 +1,16 @@
+[package]
+name = "littera"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+
+[dependencies]
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit"] }
+lucide-static-svg = "1.89.0"
+
+# Native window chrome (macOS only).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+raw-window-handle = "0.6"
