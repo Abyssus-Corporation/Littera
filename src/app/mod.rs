@@ -1,31 +1,36 @@
+mod controller;
 mod keybindings;
 mod platform;
 mod window;
 
-use gpui::{App, prelude::*};
+use gpui::{ActivationPolicy, App};
 use gpui_platform::application;
 
-use crate::ui::{icons::Assets, theme::Theme, views::RootView};
+use crate::{
+    config::{autostart::BACKGROUND_FLAG, settings},
+    state::Preferences,
+    ui::{actions::{Quit, QuitCompletely}, icons::Assets, theme::Theme},
+};
 
 pub fn run() {
-    application().with_assets(Assets).run(|cx: &mut App| {
+    let background = std::env::args().any(|arg| arg == BACKGROUND_FLAG);
+    let application = application().with_assets(Assets);
+    // Opening the app again while it runs in the background.
+    application.on_reopen(|cx| controller::show(None, cx));
+
+    application.run(move |cx: &mut App| {
+        cx.set_app_identity("com.abyssus.littera", "Littera");
         cx.set_global(Theme::for_appearance(cx.window_appearance()));
+        cx.set_global(Preferences(settings::load()));
         keybindings::register(cx);
+        cx.on_action(|_: &Quit, cx| controller::quit(cx));
+        cx.on_action(|_: &QuitCompletely, cx| cx.quit());
 
-        cx.open_window(window::main_window_options(cx), |window, cx| {
-            // Follow the system light/dark setting while the app is running.
-            window
-                .observe_window_appearance(|window, cx| {
-                    cx.set_global(Theme::for_appearance(window.appearance()));
-                    window.refresh();
-                })
-                .detach();
-
-            platform::apply_window_chrome(window);
-
-            cx.new(|cx| RootView::new(window, cx))
-        })
-        .detach_and_log_err(cx);
-        cx.activate(true);
+        controller::start(cx);
+        if background {
+            cx.set_activation_policy(ActivationPolicy::Accessory);
+        } else {
+            controller::show(None, cx);
+        }
     });
 }

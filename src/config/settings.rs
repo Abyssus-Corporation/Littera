@@ -11,11 +11,25 @@ use super::paths::config_dir;
 pub struct Settings {
     /// Reading zoom; 1.0 is 100%.
     pub zoom: f32,
+    pub notifications: bool,
+    /// Sender and subject in notifications.
+    pub notification_preview: bool,
+    /// macOS only: Windows toasts always use the system sound.
+    pub notification_sound: bool,
+    /// Keep checking for mail with the app closed, starting at login.
+    pub background: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { zoom: 1.0 }
+        Self {
+            zoom: 1.0,
+            notifications: true,
+            notification_preview: true,
+            notification_sound: true,
+            // Adds a login item, so only when asked for.
+            background: false,
+        }
     }
 }
 

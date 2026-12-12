@@ -4,6 +4,20 @@ All notable changes to Littera are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/). Until 1.0.0, any release may break things.
 
+## [0.6.0] - 2026-12-12
+
+### Added
+
+- Native notifications for new mail, with sender and subject optional; clicking one opens it.
+- Background mode: keeps checking with the window closed and starts at login. Off by default.
+- Settings panel.
+- The system's notification sound, and an app icon on macOS.
+- `scripts/bundle-macos.sh`, which builds `Littera.app`.
+
+### Fixed
+
+- Tests no longer read the accounts and mail cache of whoever runs them.
+
 ## [0.5.0] - 2026-12-12
 
 ### Added

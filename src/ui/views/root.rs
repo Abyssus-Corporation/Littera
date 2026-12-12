@@ -3,10 +3,10 @@ use std::{collections::HashSet, rc::Rc};
 use gpui::{AppContext, Context, Entity, FocusHandle, Focusable, Window, div, prelude::*};
 
 use crate::{
-    config::settings::{self, Settings},
+    config::settings::Settings,
     i18n::t,
     mail::models::{AccountScope, MessageId, Role},
-    state::{InboxStatus, MailState, SignedIn, View},
+    state::{InboxStatus, MailState, Preferences, SignedIn, View},
     ui::{
         actions::{
             CloseReader, CopySelection, ROOT_CONTEXT, ToggleExpanded, ToggleSidebar, ZoomIn,
@@ -17,7 +17,7 @@ use crate::{
         handler::Handler,
         theme::Theme,
         views::{
-            Inbox, MailboxSidebar, MessageList, OpenHandler, Reader,
+            Inbox, MailboxSidebar, MessageList, OpenHandler, Reader, SettingsPanel,
             account_switcher::{AccountMenu, AccountPopover, AccountTrigger, PickHandler},
             message_list::SelectHandler,
             onboarding::{LoginDismissed, LoginForm},
@@ -51,17 +51,16 @@ pub struct RootView {
     html_cache: HtmlCache,
     /// Messages whose remote images the user asked for, until the app closes.
     images_allowed: HashSet<MessageId>,
-    settings: Settings,
+    settings_open: bool,
     /// The open message covers the list too.
     expanded: bool,
 }
 
 impl RootView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(state: Entity<MailState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
 
-        let state = cx.new(MailState::new);
         let login = cx.new(|cx| LoginForm::new(state.clone(), window, cx));
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(&state, window, |this, _, event: &SignedIn, window, cx| {
@@ -95,9 +94,26 @@ impl RootView {
             focus_handle,
             html_cache: HtmlCache::default(),
             images_allowed: HashSet::new(),
-            settings: settings::load(),
+            settings_open: false,
             expanded: false,
         }
+    }
+
+    /// Opens a message picked from outside the window, such as from a notification.
+    pub fn show_message(&mut self, id: MessageId, cx: &mut Context<Self>) {
+        if self.state.read(cx).message(id).is_none() {
+            return;
+        }
+        self.settings_open = false;
+        self.switch_scope(AccountScope::Account(id.account), cx);
+        self.open_view(View::Role(Role::Inbox), cx);
+        self.open_message(id, cx);
+    }
+
+    fn set_settings_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.settings_open = open;
+        self.account_menu_open = false;
+        cx.notify();
     }
 
     fn open_view(&mut self, view: View, cx: &mut Context<Self>) {
@@ -123,14 +139,7 @@ impl RootView {
     }
 
     fn change_zoom(&mut self, change: fn(&mut Settings), cx: &mut Context<Self>) {
-        change(&mut self.settings);
-        let settings = self.settings;
-        cx.background_spawn(async move {
-            if let Err(error) = settings::save(settings) {
-                eprintln!("could not save the settings: {error}");
-            }
-        })
-        .detach();
+        Preferences::change(cx, change);
         cx.notify();
     }
 
@@ -226,6 +235,8 @@ impl RootView {
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.adding_account {
             self.leave_login(window, cx);
+        } else if self.settings_open {
+            self.set_settings_open(false, cx);
         } else if self.account_menu_open {
             self.close_account_menu(cx);
         } else {
@@ -360,7 +371,7 @@ impl Render for RootView {
         };
         let expanded = self.expanded && self.reader_open;
         let controls = ViewControls {
-            zoom: self.settings.zoom,
+            zoom: Preferences::get(cx).zoom,
             expanded,
             on_zoom_in: zoom_action(Settings::zoom_in),
             on_zoom_out: zoom_action(Settings::zoom_out),
@@ -412,11 +423,12 @@ impl Render for RootView {
             }) as Handler
         });
 
+        let zoom = Preferences::get(cx).zoom;
         let html = self.html_cache.get(
             reader_message.as_deref(),
             Reader::body_width(reader_width),
             load_images,
-            self.settings.zoom,
+            zoom,
             |view: &mut Self| &mut view.html_cache,
             window,
             cx,
@@ -424,7 +436,16 @@ impl Render for RootView {
 
         let hovered_link = self.html_cache.hovered_link().map(str::to_string);
 
-        // Settings has no screen yet: it only closes the menu.
+        let on_open_settings: Handler = {
+            let view = cx.entity();
+            Rc::new(move |_, cx| view.update(cx, |this, cx| this.set_settings_open(true, cx)))
+        };
+        let settings_panel = self.settings_open.then(|| {
+            let view = cx.entity();
+            SettingsPanel::new(Rc::new(move |_, cx| {
+                view.update(cx, |this, cx| this.set_settings_open(false, cx))
+            }))
+        });
         let account_menu = self.account_menu_open.then(|| {
             AccountPopover::new(
                 AccountMenu::new(
@@ -432,7 +453,7 @@ impl Render for RootView {
                     self.scope,
                     on_pick,
                     on_add_account,
-                    on_dismiss_menu.clone(),
+                    on_open_settings,
                 )
                 .on_sign_out(on_sign_out),
                 self.account_menu_epoch,
@@ -500,5 +521,6 @@ impl Render for RootView {
                 .expanded(expanded),
             )
             .children(account_menu)
+            .children(settings_panel)
     }
 }

@@ -9,7 +9,9 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
-        CopySelection
+        CopySelection,
+        Quit,
+        QuitCompletely
     ]
 );
 

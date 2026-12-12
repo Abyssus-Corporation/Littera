@@ -1,5 +1,7 @@
 //! Application state shared by the views: accounts, inboxes and the workers behind them.
 
 mod mail_state;
+mod preferences;
 
-pub use mail_state::{InboxStatus, LoginStatus, MailState, NewAccount, SignedIn, View};
+pub use preferences::Preferences;
+pub use mail_state::{InboxStatus, LoginStatus, MailState, NewAccount, NewMail, SignedIn, View};

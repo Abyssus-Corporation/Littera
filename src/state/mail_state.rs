@@ -4,6 +4,7 @@ use gpui::{AppContext, Context, EventEmitter, Task};
 
 use crate::{
     accounts::{credentials, store},
+    notifications::Tracker,
     mail::{
         engine::{self, Command, Credentials, Event, MailError, Mark, WorkerHandle},
         models::{Account, AccountScope, Folder, ImapSettings, Message, MessageId, Role},
@@ -90,15 +91,20 @@ struct Connection {
 /// Emitted when a sign-in succeeds.
 pub struct SignedIn(pub u32);
 
+/// Emitted when unread mail shows up in an inbox.
+pub struct NewMail(pub Vec<Arc<Message>>);
+
 pub struct MailState {
     accounts: Vec<Account>,
     mailboxes: HashMap<u32, Mailbox>,
     /// Sign-in in progress; only becomes an account if the server accepts it.
     pending: Option<(Account, Connection)>,
     login: LoginStatus,
+    tracker: Tracker,
 }
 
 impl EventEmitter<SignedIn> for MailState {}
+impl EventEmitter<NewMail> for MailState {}
 
 impl MailState {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -107,6 +113,7 @@ impl MailState {
             mailboxes: HashMap::new(),
             pending: None,
             login: LoginStatus::Idle,
+            tracker: Tracker::load(),
         };
         for account in state.accounts.clone() {
             let id = account.id;
@@ -254,6 +261,7 @@ impl MailState {
         }
         if let Some(index) = self.accounts.iter().position(|a| a.id == id) {
             let account = self.accounts.remove(index);
+            self.tracker.forget(&account);
             cx.background_spawn(async move {
                 if let Err(error) = credentials::delete(&account) {
                     eprintln!("could not remove the saved password: {error}");
@@ -367,6 +375,14 @@ impl MailState {
                 }
             }
             Event::Messages { folder, messages } => {
+                if &*folder == "INBOX"
+                    && let Some(account) = self.accounts.iter().find(|a| a.id == id)
+                {
+                    let arrived = self.tracker.arrivals(account, &messages);
+                    if !arrived.is_empty() {
+                        cx.emit(NewMail(arrived));
+                    }
+                }
                 if let Some(mailbox) = self.mailboxes.get_mut(&id) {
                     mailbox.contents.insert(folder, messages);
                     mailbox.failure = None;

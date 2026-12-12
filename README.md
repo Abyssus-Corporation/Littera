@@ -10,7 +10,7 @@
 <img alt="ui" src="https://img.shields.io/badge/ui-GPUI-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
 <img alt="html" src="https://img.shields.io/badge/html-Blitz-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
 <img alt="platforms" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
-<img alt="version" src="https://img.shields.io/badge/version-0.5.0-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
+<img alt="version" src="https://img.shields.io/badge/version-0.6.0-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
 <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
 
 </div>
@@ -55,6 +55,7 @@ Generic components know nothing about email, and the renderer knows nothing abou
 - **Real folders** — Sent, Drafts, Archive, Spam, Trash and your own, as the server lists them.
 - **Instant and offline** — the newest messages of each folder opened are cached on disk.
 - **New mail as it arrives** — IMAP IDLE on the inbox, with a periodic check as a fallback.
+- **Notifications** — native ones for new mail, optionally with the app closed (see below).
 - **Organise** — archive, move to Trash and star, all reflected on the server.
 - **Links and selection** — the address shows on hover; only web, mail and phone links open.
 - **Native interface** — floating sidebar and an inbox with the reader beside the message list.
@@ -75,6 +76,25 @@ Generic components know nothing about email, and the renderer knows nothing abou
 | Zoom in / out / reset | `⌘ +` `⌘ -` `⌘ 0` | `Ctrl +` `Ctrl -` `Ctrl 0` |
 | Expand the reader over the list | `⌘ ⇧ F` | `Ctrl Shift F` |
 | Copy the selected text | `⌘ C` | `Ctrl C` |
+| Quit (keeps checking mail if background is on) | `⌘ Q` | `Ctrl Q` |
+
+---
+
+## 🔔 Notifications and background
+
+Both are set in **Settings**, in the account menu. Running in the background is off by default:
+turning it on adds a login item (a LaunchAgent on macOS, a `Run` registry value on Windows), and
+closing or quitting then only closes the window. **Quit Littera** in Settings stops it for real.
+
+On macOS both need the app bundle:
+
+```sh
+./scripts/bundle-macos.sh
+open target/Littera.app
+```
+
+Copy it to `/Applications` before turning background mode on, so the login item keeps pointing at it.
+The bundle is only signed ad hoc, so macOS asks for keychain access again after each rebuild.
 
 ---
 
@@ -86,6 +106,7 @@ Generic components know nothing about email, and the renderer knows nothing abou
 - Archiving, deleting and starring need a connection; nothing is queued while offline.
 - Nothing is deleted for good: there is no way to empty the Trash yet.
 - Text selection works in HTML mail only; plain-text mail has clickable links.
+- Notifications cover the inbox only, and only while the app or its background process is running.
 - Loading remote images fetches all of them, including any tracking pixel.
 - Very long HTML messages are cut off.
 - Search, compose, reply and forward are visual only.
@@ -107,6 +128,7 @@ Littera/
 │   ├── state/            Shared application state
 │   ├── mail/             Models, IMAP, parser, background engine
 │   ├── accounts/         Account list and keychain
+│   ├── notifications/    What to announce and when
 │   ├── config/           Where files live on each system
 │   ├── i18n/             Interface text
 │   ├── html/             HTML email renderer
