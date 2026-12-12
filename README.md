@@ -10,7 +10,7 @@
 <img alt="ui" src="https://img.shields.io/badge/ui-GPUI-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
 <img alt="html" src="https://img.shields.io/badge/html-Blitz-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
 <img alt="platforms" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
-<img alt="version" src="https://img.shields.io/badge/version-0.4.0-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
+<img alt="version" src="https://img.shields.io/badge/version-0.5.0-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
 <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
 
 </div>
@@ -22,7 +22,7 @@
 **Littera** (Latin for *letter*) is a desktop email client built on [GPUI](https://gpui.rs), with no web stack underneath.
 
 > [!IMPORTANT]
-> Littera is at an early stage. It signs in over IMAP and reads the inbox, but it **cannot send mail** yet, and it has not been tried against many providers.
+> Littera is at an early stage. It signs in over IMAP and reads and organises mail, but it **cannot send mail** yet, and it has not been tried against many providers.
 
 ---
 
@@ -52,6 +52,11 @@ Generic components know nothing about email, and the renderer knows nothing abou
 ## ✨ What it does today
 
 - **IMAP accounts** — several at once or one at a time, over TLS only, with passwords in the system keychain.
+- **Real folders** — Sent, Drafts, Archive, Spam, Trash and your own, as the server lists them.
+- **Instant and offline** — the newest messages of each folder opened are cached on disk.
+- **New mail as it arrives** — IMAP IDLE on the inbox, with a periodic check as a fallback.
+- **Organise** — archive, move to Trash and star, all reflected on the server.
+- **Links and selection** — the address shows on hover; only web, mail and phone links open.
 - **Native interface** — floating sidebar and an inbox with the reader beside the message list.
 - **HTML mail without a webview** — tables, floats and inline styles rendered by Blitz.
 - **Private by default** — scripts never run, and remote images (tracking pixels included) are only fetched when you ask.
@@ -69,17 +74,21 @@ Generic components know nothing about email, and the renderer knows nothing abou
 | Close the open message | `Esc` | `Esc` |
 | Zoom in / out / reset | `⌘ +` `⌘ -` `⌘ 0` | `Ctrl +` `Ctrl -` `Ctrl 0` |
 | Expand the reader over the list | `⌘ ⇧ F` | `Ctrl Shift F` |
+| Copy the selected text | `⌘ C` | `Ctrl C` |
 
 ---
 
 ## 🚧 Known limitations
 
 - Only password sign-in: no OAuth, so Microsoft accounts do not work. Gmail and iCloud need an app password.
-- Only the newest 50 messages of the inbox; other folders are not listed yet, and nothing is cached on disk.
-- HTML mail is drawn as an image: links cannot be clicked and text cannot be selected.
+- Only the newest 50 messages of each folder. Starred shows the starred ones among the inbox's.
+- The cache is not encrypted: it relies on your user account's file permissions.
+- Archiving, deleting and starring need a connection; nothing is queued while offline.
+- Nothing is deleted for good: there is no way to empty the Trash yet.
+- Text selection works in HTML mail only; plain-text mail has clickable links.
 - Loading remote images fetches all of them, including any tracking pixel.
 - Very long HTML messages are cut off.
-- Search and most toolbar buttons are visual only.
+- Search, compose, reply and forward are visual only.
 - Windows support has not been tested yet.
 
 ---
@@ -101,7 +110,7 @@ Littera/
 │   ├── config/           Where files live on each system
 │   ├── i18n/             Interface text
 │   ├── html/             HTML email renderer
-│   └── storage/          Planned
+│   └── storage/          Mail cache
 │
 ├── CHANGELOG.md
 └── Cargo.toml
@@ -130,7 +139,7 @@ cd Littera
 ```sh
 cargo run              # Debug build (dependencies are optimised)
 cargo run --release    # Release build
-cargo test             # Protocol, formatting and sign-in form tests
+cargo test             # Protocol, cache, renderer, formatting and sign-in form tests
 ```
 
 The first build takes a few minutes.
@@ -145,10 +154,11 @@ The first build takes a few minutes.
 - [x] Data layer between the interface and mail sources
 - [x] Accounts and IMAP
 - [ ] OAuth sign-in
-- [ ] Folders and search
+- [x] Folders, archive, delete and star
+- [ ] Search
 - [ ] Sending over SMTP
-- [ ] Local storage and offline cache
-- [ ] Clickable links, text selection and opt-in remote images
+- [x] Local storage and offline cache
+- [x] Clickable links, text selection and opt-in remote images
 - [ ] Windows testing and builds
 
 ---

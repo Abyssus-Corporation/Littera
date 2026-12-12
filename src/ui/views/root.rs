@@ -3,24 +3,25 @@ use std::{collections::HashSet, rc::Rc};
 use gpui::{AppContext, Context, Entity, FocusHandle, Focusable, Window, div, prelude::*};
 
 use crate::{
-    i18n::t,
     config::settings::{self, Settings},
-    mail::models::{AccountScope, MessageId},
-    state::{InboxStatus, MailState, SignedIn},
+    i18n::t,
+    mail::models::{AccountScope, MessageId, Role},
+    state::{InboxStatus, MailState, SignedIn, View},
     ui::{
         actions::{
-            CloseReader, ROOT_CONTEXT, ToggleExpanded, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset,
+            CloseReader, CopySelection, ROOT_CONTEXT, ToggleExpanded, ToggleSidebar, ZoomIn,
+            ZoomOut, ZoomReset,
         },
         components::{reveal::Reveal, sidebar::Sidebar},
         format::mail_error,
         handler::Handler,
         theme::Theme,
         views::{
-            Inbox, MailboxSidebar, MessageList, Reader,
+            Inbox, MailboxSidebar, MessageList, OpenHandler, Reader,
             account_switcher::{AccountMenu, AccountPopover, AccountTrigger, PickHandler},
             message_list::SelectHandler,
             onboarding::{LoginDismissed, LoginForm},
-            reader::{HtmlCache, ViewControls},
+            reader::{HtmlCache, MessageActions, PointerHandler, ViewControls},
         },
     },
 };
@@ -35,6 +36,7 @@ pub struct RootView {
     /// The sign-in screen was opened from the account menu.
     adding_account: bool,
     scope: AccountScope,
+    view: View,
     account_menu_open: bool,
     account_menu_epoch: usize,
     /// Message highlighted in the list; `None` when the reader is closed.
@@ -81,6 +83,7 @@ impl RootView {
             login,
             adding_account: false,
             scope: AccountScope::All,
+            view: View::Role(Role::Inbox),
             account_menu_open: false,
             account_menu_epoch: 0,
             selected: None,
@@ -94,6 +97,28 @@ impl RootView {
             images_allowed: HashSet::new(),
             settings: settings::load(),
             expanded: false,
+        }
+    }
+
+    fn open_view(&mut self, view: View, cx: &mut Context<Self>) {
+        if self.view != view {
+            self.view = view;
+            self.close_reader(cx);
+        }
+        let (scope, view) = (self.scope, self.view.clone());
+        self.state.update(cx, |state, _| state.open(scope, &view));
+        cx.notify();
+    }
+
+    fn move_open_message(&mut self, to: Role, cx: &mut Context<Self>) {
+        let Some(id) = self.reader_message else {
+            return;
+        };
+        if self
+            .state
+            .update(cx, |state, cx| state.move_message(id, to, cx))
+        {
+            self.close_reader(cx);
         }
     }
 
@@ -186,8 +211,13 @@ impl RootView {
     fn switch_scope(&mut self, scope: AccountScope, cx: &mut Context<Self>) {
         if self.scope != scope {
             self.scope = scope;
-            // The open message may not belong to the new context.
+            // The open message and a folder may not belong to the new context.
             self.close_reader(cx);
+            if matches!(self.view, View::Custom { .. }) {
+                self.view = View::Role(Role::Inbox);
+            }
+            let view = self.view.clone();
+            self.state.update(cx, |state, _| state.open(scope, &view));
         }
         self.close_account_menu(cx);
     }
@@ -222,9 +252,7 @@ impl Render for RootView {
             .text_color(foreground)
             .track_focus(&self.focus_handle)
             .key_context(ROOT_CONTEXT)
-            .on_action(
-                cx.listener(|this, _: &CloseReader, window, cx| this.dismiss(window, cx)),
-            );
+            .on_action(cx.listener(|this, _: &CloseReader, window, cx| this.dismiss(window, cx)));
 
         let accounts = self.state.read(cx).accounts().to_vec();
         if accounts.is_empty() || self.adding_account {
@@ -254,9 +282,7 @@ impl Render for RootView {
         };
         let on_add_account: Handler = {
             let view = view.clone();
-            Rc::new(move |window, cx| {
-                view.update(cx, |this, cx| this.add_account(window, cx))
-            })
+            Rc::new(move |window, cx| view.update(cx, |this, cx| this.add_account(window, cx)))
         };
         let on_pick: PickHandler = {
             let view = view.clone();
@@ -278,20 +304,55 @@ impl Render for RootView {
             }) as Handler
         });
 
+        let on_open: OpenHandler = {
+            let view = view.clone();
+            Rc::new(move |target, _, cx| view.update(cx, |this, cx| this.open_view(target, cx)))
+        };
+
         let state = self.state.read(cx);
-        let messages = state.messages(self.scope);
-        let notice = match state.status(self.scope) {
+        let messages = state.messages(self.scope, &self.view);
+        let notice = match state.status(self.scope, &self.view) {
             InboxStatus::Syncing => Some(t().syncing),
             InboxStatus::Failed(error) => Some(mail_error(&error)),
             InboxStatus::Ready => None,
         };
-        let inbox_unread = messages.iter().filter(|m| m.unread).count() as u32;
-        let reader_message = self.reader_message.and_then(|id| {
-            state
-                .messages(AccountScope::Account(id.account))
-                .into_iter()
-                .find(|m| m.id == id)
-        });
+        let inbox_unread = state.inbox_unread(self.scope) as u32;
+        let folders = state.custom_folders(self.scope);
+        let title = match &self.view {
+            View::Role(Role::Inbox) => t().inbox.to_string(),
+            View::Role(Role::Sent) => t().sent.to_string(),
+            View::Role(Role::Drafts) => t().drafts.to_string(),
+            View::Role(Role::Archive) => t().archive.to_string(),
+            View::Role(Role::Junk) => t().spam.to_string(),
+            View::Role(Role::Trash) => t().trash.to_string(),
+            View::Starred => t().starred.to_string(),
+            View::Custom { account, name } => folders
+                .iter()
+                .find(|(id, f)| id == account && f.name == **name)
+                .map_or_else(|| name.to_string(), |(_, f)| f.label.clone()),
+        };
+        let reader_message = self.reader_message.and_then(|id| state.message(id));
+        let message_action = |role: Role| -> Handler {
+            let view = view.clone();
+            Rc::new(move |_, cx| view.update(cx, |this, cx| this.move_open_message(role, cx)))
+        };
+        let actions = MessageActions {
+            starred: reader_message.as_ref().is_some_and(|m| m.flagged),
+            on_archive: message_action(Role::Archive),
+            on_trash: message_action(Role::Trash),
+            on_star: {
+                let (mail, id) = (self.state.clone(), self.reader_message);
+                Rc::new(move |_, cx| {
+                    if let Some(id) = id {
+                        mail.update(cx, |state, cx| state.toggle_star(id, cx));
+                    }
+                })
+            },
+        };
+        let on_pointer: PointerHandler = {
+            let view = view.clone();
+            Rc::new(move |pointer, _, cx| view.read(cx).html_cache.pointer(pointer))
+        };
 
         let zoom_action = |change: fn(&mut Settings)| -> Handler {
             let view = view.clone();
@@ -326,8 +387,8 @@ impl Render for RootView {
             (viewport - spacing - Sidebar::WIDTH - MessageList::MIN_WIDTH).max(320.0)
         };
 
-        let list = MessageList::new(t().inbox, messages, self.selected, on_select, on_refresh)
-            .notice(notice);
+        let list =
+            MessageList::new(title, messages, self.selected, on_select, on_refresh).notice(notice);
         let list = if self.sidebar_open {
             list
         } else {
@@ -335,7 +396,10 @@ impl Render for RootView {
         };
 
         let remote = reader_message.as_ref().filter(|message| {
-            message.html.as_deref().is_some_and(|html| html.contains("https://"))
+            message
+                .html
+                .as_deref()
+                .is_some_and(|html| html.contains("https://"))
         });
         let load_images = remote.is_some_and(|m| self.images_allowed.contains(&m.id));
         let on_load_images: Option<Handler> = remote.filter(|_| !load_images).map(|message| {
@@ -357,6 +421,8 @@ impl Render for RootView {
             window,
             cx,
         );
+
+        let hovered_link = self.html_cache.hovered_link().map(str::to_string);
 
         // Settings has no screen yet: it only closes the menu.
         let account_menu = self.account_menu_open.then(|| {
@@ -381,39 +447,58 @@ impl Render for RootView {
         );
 
         root.p_2()
+            .on_action(cx.listener(|this, _: &CopySelection, _, _| this.html_cache.copy()))
             .on_action(cx.listener(|this, _: &ToggleExpanded, _, cx| this.toggle_expanded(cx)))
-            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
-                this.change_zoom(Settings::zoom_in, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
-                this.change_zoom(Settings::zoom_out, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &ZoomIn, _, cx| this.change_zoom(Settings::zoom_in, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ZoomOut, _, cx| this.change_zoom(Settings::zoom_out, cx)),
+            )
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
                 this.change_zoom(|settings| settings.zoom = 1.0, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .child(
-                Reveal::new("sidebar", self.sidebar_open, self.sidebar_epoch, Sidebar::WIDTH)
-                    .gap_after()
-                    .child(MailboxSidebar::new(
-                        on_toggle_sidebar.clone(),
-                        inbox_unread,
-                        account_trigger,
-                    )),
+                Reveal::new(
+                    "sidebar",
+                    self.sidebar_open,
+                    self.sidebar_epoch,
+                    Sidebar::WIDTH,
+                )
+                .gap_after()
+                .child(MailboxSidebar::new(
+                    on_toggle_sidebar.clone(),
+                    on_open,
+                    self.view.clone(),
+                    inbox_unread,
+                    folders,
+                    account_trigger,
+                )),
             )
-            .child(Inbox::new(
-                list,
-                Reader::new(reader_message, reader_width, on_close, controls)
+            .child(
+                Inbox::new(
+                    list,
+                    Reader::new(
+                        reader_message,
+                        reader_width,
+                        on_close,
+                        controls,
+                        actions,
+                        on_pointer,
+                    )
+                    .hovered_link(hovered_link)
                     .on_show_sidebar(
                         (expanded && !self.sidebar_open).then(|| on_toggle_sidebar.clone()),
                     )
                     .html(html)
                     .on_load_images(on_load_images),
-                self.reader_open,
-                self.reader_epoch,
-                reader_width,
+                    self.reader_open,
+                    self.reader_epoch,
+                    reader_width,
+                )
+                .expanded(expanded),
             )
-            .expanded(expanded))
             .children(account_menu)
     }
 }

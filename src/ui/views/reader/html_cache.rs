@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
-use gpui::{Context, RenderImage, Task, Window};
+use gpui::{ClipboardItem, Context, RenderImage, Task, Window};
 use image::{Frame, RgbaImage};
 
 use crate::{
-    html::{Drawing, RenderThread, Request, STRIP_HEIGHT},
+    html::{Drawing, Input, Output, Pointer, RenderThread, Request, STRIP_HEIGHT},
     mail::models::{Message, MessageId},
+    ui::links,
 };
 
 /// A rendered HTML body and its size in logical points.
@@ -46,6 +47,8 @@ pub struct HtmlCache {
     session: Option<Session>,
     /// Message whose HTML could not be drawn; its plain text is shown instead.
     failed: Option<MessageId>,
+    /// Link under the pointer.
+    hover: Option<String>,
 }
 
 impl HtmlCache {
@@ -73,11 +76,12 @@ impl HtmlCache {
             .as_ref()
             .is_some_and(|s| s.message == message && s.images == images);
         if !current {
-            let (thread, drawings) = RenderThread::spawn(source.clone(), images);
+            let (thread, outputs) = RenderThread::spawn(source.clone(), images);
+            self.hover = None;
             let listener = cx.spawn_in(window, async move |view, cx| {
-                while let Ok(drawing) = drawings.recv().await {
+                while let Ok(output) = outputs.recv().await {
                     let applied = view.update_in(cx, |view, window, cx| {
-                        access(view).apply(message, drawing, window, cx);
+                        access(view).handle(message, output, window, cx);
                         cx.notify();
                     });
                     if applied.is_err() {
@@ -95,22 +99,52 @@ impl HtmlCache {
         }
 
         let scale = window.scale_factor();
-        let size = (
-            width as u32,
-            (scale * 100.0) as u32,
-            (zoom * 100.0) as u32,
-        );
+        let size = (width as u32, (scale * 100.0) as u32, (zoom * 100.0) as u32);
         if let Some(session) = &mut self.session
             && session.requested != size
         {
             session.requested = size;
-            session.thread.draw(Request { width, scale, zoom });
+            session
+                .thread
+                .send(Input::Draw(Request { width, scale, zoom }));
         }
 
         // An older size of the same message is shown, stretched, until the new one arrives.
         match &self.shown {
             Some((shown, image)) if *shown == message => HtmlView::Ready(image.clone()),
             _ => HtmlView::Loading,
+        }
+    }
+
+    pub fn hovered_link(&self) -> Option<&str> {
+        self.hover.as_deref()
+    }
+
+    pub fn pointer(&self, pointer: Pointer) {
+        if let Some(session) = &self.session {
+            session.thread.send(Input::Pointer(pointer));
+        }
+    }
+
+    /// Puts the selected text, if any, on the clipboard.
+    pub fn copy(&self) {
+        if let Some(session) = &self.session {
+            session.thread.send(Input::Copy);
+        }
+    }
+
+    fn handle<V>(
+        &mut self,
+        message: MessageId,
+        output: Output,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        match output {
+            Output::Drawn(drawing) => self.apply(message, drawing, window, cx),
+            Output::Hover(link) => self.hover = link,
+            Output::Open(link) => links::open(&link, cx),
+            Output::Copied(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
         }
     }
 

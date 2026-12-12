@@ -1,13 +1,18 @@
 use std::sync::Arc;
 
-use gpui::{App, FontWeight, RenderOnce, Window, div, prelude::*, px};
+use gpui::{App, FontWeight, RenderOnce, Window, div, prelude::*, px, svg};
 
 use super::SelectHandler;
 
 use crate::{
     i18n::t,
     mail::models::Message,
-    ui::{format, components::avatar::Avatar, theme::{ROW_RADIUS, Theme}},
+    ui::{
+        components::avatar::Avatar,
+        format,
+        icons::Icon,
+        theme::{ROW_RADIUS, Theme},
+    },
 };
 
 /// One message in the list: avatar, sender, time, subject and preview.
@@ -31,11 +36,15 @@ impl MessageRow {
 impl RenderOnce for MessageRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<Theme>();
-        let (hover, selection, muted, accent) =
-            (theme.hover, theme.selection, theme.muted_foreground, theme.accent);
+        let (hover, selection, muted, accent) = (
+            theme.hover,
+            theme.selection,
+            theme.muted_foreground,
+            theme.accent,
+        );
         let on_select = self.on_select;
         let message = self.message;
-        let (id, unread) = (message.id, message.unread);
+        let (id, unread, flagged) = (message.id, message.unread, message.flagged);
         let sender_name = message.sender_name.clone();
         let subject = if message.subject.is_empty() {
             t().no_subject.to_string()
@@ -47,7 +56,10 @@ impl RenderOnce for MessageRow {
         let selected = self.selected;
 
         div()
-            .id(("message-row", u64::from(id.account) << 32 | u64::from(id.uid)))
+            .id((
+                "message-row",
+                (u64::from(id.account) << 32 | u64::from(id.uid)) ^ (u64::from(id.folder) << 16),
+            ))
             .on_click(move |_, window, cx| on_select(id, window, cx))
             .flex()
             .gap(px(10.))
@@ -96,7 +108,16 @@ impl RenderOnce for MessageRow {
                             )
                             .child(
                                 div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
                                     .flex_none()
+                                    .children(flagged.then(|| {
+                                        svg()
+                                            .path(Icon::Star.asset_path())
+                                            .size(px(11.))
+                                            .text_color(accent)
+                                    }))
                                     .text_size(px(11.))
                                     .text_color(muted)
                                     .child(received),

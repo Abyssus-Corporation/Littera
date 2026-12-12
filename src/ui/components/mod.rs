@@ -1,6 +1,7 @@
 pub mod avatar;
 pub mod button;
 pub mod icon_button;
+pub mod linked_text;
 pub mod menu;
 pub mod panel;
 pub mod panel_header;

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use mail_parser::MessageParser;
 
 use crate::mail::models::{Message, MessageId};
@@ -5,7 +7,7 @@ use crate::mail::models::{Message, MessageId};
 const PREVIEW_CHARS: usize = 160;
 
 /// Turns a raw RFC 5322 message into the model. Never fails: unreadable parts stay empty.
-pub fn parse(id: MessageId, raw: &[u8], unread: bool) -> Message {
+pub fn parse(id: MessageId, folder: Arc<str>, raw: &[u8]) -> Message {
     let parsed = MessageParser::default().parse(raw);
     let parsed = parsed.as_ref();
 
@@ -47,6 +49,7 @@ pub fn parse(id: MessageId, raw: &[u8], unread: bool) -> Message {
 
     Message {
         id,
+        folder,
         sender_name,
         sender_email,
         subject: parsed
@@ -59,6 +62,8 @@ pub fn parse(id: MessageId, raw: &[u8], unread: bool) -> Message {
         received: parsed
             .and_then(|m| m.date())
             .map_or(0, |date| date.to_timestamp()),
-        unread,
+        // Flags are not part of the message itself; the sync fills them in.
+        unread: false,
+        flagged: false,
     }
 }

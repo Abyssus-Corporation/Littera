@@ -1,5 +1,6 @@
 use gpui::{App, ParentElement, RenderOnce, Window, div, prelude::*, px};
 
+use super::MessageActions;
 use crate::ui::{
     components::{icon_button::IconButton, panel_header::PanelHeader},
     handler::Handler,
@@ -10,6 +11,7 @@ use crate::ui::{
 #[derive(IntoElement)]
 pub struct ReaderToolbar {
     on_close: Handler,
+    actions: MessageActions,
     expanded: bool,
     on_toggle_expanded: Handler,
     /// Set when this toolbar is at the window's left edge and the sidebar is closed.
@@ -20,9 +22,15 @@ impl ReaderToolbar {
     /// Room for the macOS traffic lights.
     const TRAFFIC_LIGHTS_INSET: f32 = 72.0;
 
-    pub fn new(on_close: Handler, expanded: bool, on_toggle_expanded: Handler) -> Self {
+    pub fn new(
+        on_close: Handler,
+        expanded: bool,
+        on_toggle_expanded: Handler,
+        actions: MessageActions,
+    ) -> Self {
         Self {
             on_close,
+            actions,
             expanded,
             on_toggle_expanded,
             on_show_sidebar: None,
@@ -60,9 +68,13 @@ impl RenderOnce for ReaderToolbar {
                             .map(|show| IconButton::new(Icon::PanelLeft).on_click(show)),
                     )
                     .child(IconButton::new(expand_icon).on_click(self.on_toggle_expanded))
-                    .child(IconButton::new(Icon::Archive))
-                    .child(IconButton::new(Icon::Trash))
-                    .child(IconButton::new(Icon::Flag)),
+                    .child(IconButton::new(Icon::Archive).on_click(self.actions.on_archive))
+                    .child(IconButton::new(Icon::Trash).on_click(self.actions.on_trash))
+                    .child(
+                        IconButton::new(Icon::Star)
+                            .active(self.actions.starred)
+                            .on_click(self.actions.on_star),
+                    ),
             )
             .child(
                 div()

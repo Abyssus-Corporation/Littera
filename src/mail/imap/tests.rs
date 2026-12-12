@@ -7,7 +7,8 @@ use std::{
     thread,
 };
 
-use super::{InboxSync, MailError, connection::login};
+use super::{FolderSync, MailError, Mark, connection::login, folders};
+use crate::storage::cache::Cache;
 
 const RAW: &str = "From: Ana Souza <ana@example.test>\r\n\
 Subject: =?utf-8?q?Reuni=C3=A3o?=\r\n\
@@ -28,6 +29,18 @@ fn serve(mut stream: TcpStream) {
             } else {
                 format!("{tag} OK logged in\r\n")
             }
+        } else if command.starts_with("LIST") {
+            format!(
+                "* LIST (\\HasNoChildren) \"/\" INBOX\r\n\
+                 * LIST (\\HasNoChildren \\Trash) \"/\" \"Deleted\"\r\n\
+                 * LIST (\\Noselect) \"/\" \"Parent\"\r\n\
+                 * LIST (\\HasNoChildren) \"/\" \"Parent/Projects\"\r\n{tag} OK done\r\n"
+            )
+        } else if command.starts_with("CAPABILITY") {
+            format!("* CAPABILITY IMAP4rev1 MOVE IDLE\r\n{tag} OK done\r\n")
+        } else if command.starts_with("UID MOVE") {
+            assert_eq!(command, "UID MOVE 42 \"Deleted\"");
+            format!("{tag} OK moved\r\n")
         } else if command.starts_with("SELECT") {
             format!("* 1 EXISTS\r\n* OK [UIDVALIDITY 7] ok\r\n{tag} OK [READ-WRITE] done\r\n")
         } else if command.starts_with("FETCH") {
@@ -56,22 +69,44 @@ fn client() -> imap::Client<TcpStream> {
 }
 
 #[test]
-fn syncs_the_inbox_and_marks_as_read() {
+fn syncs_marks_moves_and_reads_back_from_the_cache() {
+    let dir = std::env::temp_dir().join(format!("littera-test-{}", std::process::id()));
+    let cache = Cache::at(dir.clone());
     let mut session = login(client(), "me@example.test", "secret").unwrap();
-    let mut inbox = InboxSync::new(3);
 
-    let messages = inbox.sync(&mut session).unwrap();
-    assert_eq!(messages.len(), 1);
-    let message = &messages[0];
+    let listed = folders::list(&mut session).unwrap();
+    let labels: Vec<_> = listed.iter().map(|f| f.label.as_str()).collect();
+    assert_eq!(labels, ["INBOX", "Deleted", "Projects"]);
+
+    let mut inbox = FolderSync::new(3, "INBOX", Some(cache.clone()));
+    inbox.sync(&mut session).unwrap();
+    let message = inbox.messages().remove(0);
     assert_eq!((message.id.account, message.id.uid), (3, 42));
     assert_eq!(message.sender_name, "Ana Souza");
     assert_eq!(message.sender_email, "ana@example.test");
     assert_eq!(message.subject, "Reunião");
-    assert!(message.unread);
+    assert!(message.unread && !message.flagged);
     assert!(message.html.as_deref().unwrap().contains("<b>certo</b>"));
     assert!(message.preview.starts_with("Olá"));
 
-    inbox.mark_seen(&mut session, 42).unwrap();
+    inbox.mark(&mut session, 42, Mark::Starred(true)).unwrap();
+    inbox.mark(&mut session, 42, Mark::Read(true)).unwrap();
+
+    // Without any server, the next run shows the same thing.
+    let offline = FolderSync::new(3, "INBOX", Some(cache.clone())).messages();
+    assert_eq!(offline.len(), 1);
+    assert!(!offline[0].unread && offline[0].flagged);
+
+    inbox.move_to(&mut session, 42, "Deleted").unwrap();
+    assert!(inbox.messages().is_empty());
+    assert!(
+        FolderSync::new(3, "INBOX", Some(cache.clone()))
+            .messages()
+            .is_empty()
+    );
+
+    cache.clear().unwrap();
+    assert!(!dir.exists());
 }
 
 #[test]

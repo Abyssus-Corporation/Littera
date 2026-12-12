@@ -13,6 +13,8 @@ pub struct Strings {
     pub drafts: &'static str,
     pub archive: &'static str,
     pub trash: &'static str,
+    pub spam: &'static str,
+    pub folders: &'static str,
     pub search: &'static str,
     pub loading: &'static str,
     pub no_message_selected: &'static str,

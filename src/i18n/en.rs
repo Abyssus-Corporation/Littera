@@ -7,6 +7,8 @@ pub const STRINGS: Strings = Strings {
     drafts: "Drafts",
     archive: "Archive",
     trash: "Trash",
+    spam: "Spam",
+    folders: "Folders",
     search: "Search",
     loading: "Loading…",
     no_message_selected: "No message selected",

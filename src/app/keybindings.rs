@@ -2,7 +2,8 @@ use gpui::{App, KeyBinding};
 
 use crate::ui::{
     actions::{
-        CloseReader, ROOT_CONTEXT, ToggleExpanded, ToggleSidebar, ZoomIn, ZoomOut, ZoomReset,
+        CloseReader, CopySelection, ROOT_CONTEXT, ToggleExpanded, ToggleSidebar, ZoomIn, ZoomOut,
+        ZoomReset,
     },
     components::text_input,
 };
@@ -22,6 +23,7 @@ pub fn register(cx: &mut App) {
     text_input::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("escape", CloseReader, Some(ROOT_CONTEXT)),
+        KeyBinding::new(shortcut!("c"), CopySelection, Some(ROOT_CONTEXT)),
         KeyBinding::new(shortcut!("b"), ToggleSidebar, Some(ROOT_CONTEXT)),
         KeyBinding::new(shortcut!("shift-f"), ToggleExpanded, Some(ROOT_CONTEXT)),
         KeyBinding::new(shortcut!("="), ZoomIn, Some(ROOT_CONTEXT)),

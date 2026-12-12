@@ -2,11 +2,13 @@
 
 mod connection;
 mod error;
-mod mailbox;
+mod folders;
+mod sync;
 
 pub use connection::{ImapSession, connect};
 pub use error::MailError;
-pub use mailbox::InboxSync;
+pub use folders::list as list_folders;
+pub use sync::{FolderSync, Mark};
 
 #[cfg(test)]
 mod tests;

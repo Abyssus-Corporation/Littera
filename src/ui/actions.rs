@@ -8,7 +8,8 @@ actions!(
         ToggleExpanded,
         ZoomIn,
         ZoomOut,
-        ZoomReset
+        ZoomReset,
+        CopySelection
     ]
 );
 

@@ -7,6 +7,7 @@ use crate::ui::{handler::Handler, icons::Icon, theme::Theme};
 pub struct IconButton {
     icon: Icon,
     on_click: Option<Handler>,
+    active: bool,
 }
 
 impl IconButton {
@@ -14,7 +15,14 @@ impl IconButton {
         Self {
             icon,
             on_click: None,
+            active: false,
         }
+    }
+
+    /// Draws the icon in the accent colour, for a setting that is on.
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
     }
 
     pub fn on_click(mut self, handler: Handler) -> Self {
@@ -32,6 +40,7 @@ impl RenderOnce for IconButton {
             theme.selection,
             theme.foreground,
         );
+        let resting = if self.active { theme.accent } else { muted };
         let group = self.icon.name();
 
         div()
@@ -53,7 +62,7 @@ impl RenderOnce for IconButton {
                 svg()
                     .path(self.icon.asset_path())
                     .size(px(16.))
-                    .text_color(muted)
+                    .text_color(resting)
                     .group_hover(group, move |icon| icon.text_color(foreground)),
             )
     }

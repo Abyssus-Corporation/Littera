@@ -2,15 +2,14 @@ mod row;
 
 use std::{rc::Rc, sync::Arc};
 
-use gpui::{App, Window, FontWeight, ParentElement, RenderOnce, div, prelude::*, px};
+use gpui::{App, FontWeight, ParentElement, RenderOnce, Window, div, prelude::*, px};
 
 use crate::{
     i18n::t,
     mail::models::{Message, MessageId},
     ui::{
         components::{
-            icon_button::IconButton, panel_header::PanelHeader,
-            search_field::SearchField,
+            icon_button::IconButton, panel_header::PanelHeader, search_field::SearchField,
         },
         handler::Handler,
         icons::Icon,
@@ -25,7 +24,7 @@ pub type SelectHandler = Rc<dyn Fn(MessageId, &mut Window, &mut App)>;
 /// Middle column: mailbox title, search and the list of messages.
 #[derive(IntoElement)]
 pub struct MessageList {
-    title: &'static str,
+    title: String,
     messages: Vec<Arc<Message>>,
     selected: Option<MessageId>,
     /// Replaces the unread count while syncing or after a failure.
@@ -42,7 +41,7 @@ impl MessageList {
     const TRAFFIC_LIGHTS_INSET: f32 = 72.0;
 
     pub fn new(
-        title: &'static str,
+        title: String,
         messages: Vec<Arc<Message>>,
         selected: Option<MessageId>,
         on_select: SelectHandler,
@@ -115,22 +114,27 @@ impl RenderOnce for MessageList {
                                 self.on_show_sidebar
                                     .map(|show| IconButton::new(Icon::PanelLeft).on_click(show)),
                             )
-                            .child(div().flex().flex_col().min_w_0()
                             .child(
                                 div()
-                                    .text_size(px(15.))
-                                    .line_height(px(18.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(self.title),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .line_height(px(14.))
-                                    .text_color(muted)
-                                    .truncate()
-                                    .child(subtitle),
-                            )),
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(px(15.))
+                                            .line_height(px(18.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(self.title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .line_height(px(14.))
+                                            .text_color(muted)
+                                            .truncate()
+                                            .child(subtitle),
+                                    ),
+                            ),
                     )
                     .child(
                         div()

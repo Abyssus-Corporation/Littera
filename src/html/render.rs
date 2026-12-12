@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyrender::render_to_buffer;
 use anyrender_vello_cpu::VelloCpuImageRenderer;
-use blitz_dom::DocumentConfig;
+use blitz_dom::{DocumentConfig, NodeId};
 use blitz_html::HtmlDocument;
 use blitz_paint::paint_scene;
 use blitz_traits::{
@@ -38,6 +38,9 @@ const MAX_LAYOUT_WIDTH: f32 = 1600.0;
 pub struct Page {
     document: HtmlDocument,
     images: Option<Arc<RemoteImages>>,
+    /// Turns points of the last bitmap into document coordinates.
+    to_document: f32,
+    selecting_from: Option<(NodeId, usize)>,
 }
 
 impl Page {
@@ -48,13 +51,16 @@ impl Page {
         let document = HtmlDocument::from_html(
             &flatten_gradient_text(html),
             DocumentConfig {
-                net_provider: images
-                    .clone()
-                    .map(|images| images as Arc<dyn NetProvider>),
+                net_provider: images.clone().map(|images| images as Arc<dyn NetProvider>),
                 ..Default::default()
             },
         );
-        Self { document, images }
+        Self {
+            document,
+            images,
+            to_document: 1.0,
+            selecting_from: None,
+        }
     }
 
     fn layout(&mut self, width_px: u32, scale: f32) {
@@ -62,6 +68,54 @@ impl Page {
         let viewport = Viewport::new(width_px, 1, scale, ColorScheme::Light);
         self.document.set_viewport(viewport);
         self.document.resolve_at_frame_time();
+    }
+
+    /// The address of the link at a point of the last bitmap.
+    pub fn link_at(&self, x: f32, y: f32) -> Option<String> {
+        let (x, y) = (x * self.to_document, y * self.to_document);
+        let mut node = self.document.get_node(self.document.hit(x, y)?.node_id);
+        while let Some(current) = node {
+            if let Some(element) = current.element_data()
+                && &*element.name.local == "a"
+            {
+                return element
+                    .attrs()
+                    .iter()
+                    .find(|a| &*a.name.local == "href")
+                    .map(|a| a.value.to_string());
+            }
+            node = current.parent.and_then(|id| self.document.get_node(id));
+        }
+        None
+    }
+
+    fn text_position(&self, x: f32, y: f32) -> Option<(NodeId, usize)> {
+        self.document
+            .find_text_position(x * self.to_document, y * self.to_document)
+    }
+
+    /// Drops any selection and remembers where a new one would start.
+    /// Returns `true` when there was a selection to remove from the screen.
+    pub fn start_selection(&mut self, x: f32, y: f32) -> bool {
+        let had = self.document.has_text_selection();
+        self.document.clear_text_selection();
+        self.selecting_from = self.text_position(x, y);
+        had
+    }
+
+    /// Returns `true` when the selection changed.
+    pub fn extend_selection(&mut self, x: f32, y: f32) -> bool {
+        let (Some((from, start)), Some((to, end))) =
+            (self.selecting_from, self.text_position(x, y))
+        else {
+            return false;
+        };
+        self.document.set_text_selection(from, start, to, end);
+        true
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        self.document.get_selected_text()
     }
 
     /// Draws for a reader `width` points wide on a screen of density `scale`.
@@ -96,6 +150,8 @@ impl Page {
             width_px = ((natural_width * paint_scale).round() as u32).min(MAX_WIDTH);
             self.layout(width_px, paint_scale);
         }
+        // The bitmap is `scale` pixels per point, the document `paint_scale` per unit.
+        self.to_document = scale / paint_scale;
         let scale = paint_scale;
 
         let document = &mut self.document;
@@ -104,17 +160,7 @@ impl Page {
         let height_px = ((content_height * scale).ceil() as u32).clamp(1, max_height);
 
         let mut pixels = render_to_buffer::<VelloCpuImageRenderer, _>(
-            |scene| {
-                paint_scene(
-                    scene,
-                    document,
-                    f64::from(scale),
-                    width_px,
-                    height_px,
-                    0,
-                    0,
-                )
-            },
+            |scene| paint_scene(scene, document, f64::from(scale), width_px, height_px, 0, 0),
             width_px,
             height_px,
         );

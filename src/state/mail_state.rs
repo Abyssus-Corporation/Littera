@@ -5,9 +5,10 @@ use gpui::{AppContext, Context, EventEmitter, Task};
 use crate::{
     accounts::{credentials, store},
     mail::{
-        engine::{self, Command, Credentials, Event, MailError, WorkerHandle},
-        models::{Account, AccountScope, ImapSettings, Message, MessageId},
+        engine::{self, Command, Credentials, Event, MailError, Mark, WorkerHandle},
+        models::{Account, AccountScope, Folder, ImapSettings, Message, MessageId, Role},
     },
+    storage::cache::Cache,
 };
 
 /// What the sign-in form collects.
@@ -32,10 +33,52 @@ pub enum InboxStatus {
     Failed(MailError),
 }
 
+/// What the message list is showing.
+#[derive(Clone, PartialEq, Eq)]
+pub enum View {
+    Role(Role),
+    /// Starred messages of the inbox.
+    Starred,
+    /// A folder of one account.
+    Custom {
+        account: u32,
+        name: Arc<str>,
+    },
+}
+
+impl View {
+    /// Server name of the folder behind this view, for one account.
+    fn folder(&self, account: u32, folders: &[Folder]) -> Option<Arc<str>> {
+        match self {
+            Self::Role(Role::Inbox) | Self::Starred => Some("INBOX".into()),
+            Self::Role(role) => folders
+                .iter()
+                .find(|f| f.role == Some(*role))
+                .map(|f| f.name.as_str().into()),
+            Self::Custom {
+                account: owner,
+                name,
+            } => (*owner == account).then(|| name.clone()),
+        }
+    }
+}
+
 struct Mailbox {
     connection: Connection,
-    messages: Vec<Arc<Message>>,
-    status: InboxStatus,
+    folders: Vec<Folder>,
+    contents: HashMap<Arc<str>, Vec<Arc<Message>>>,
+    failure: Option<MailError>,
+}
+
+impl Mailbox {
+    fn new(connection: Connection) -> Self {
+        Self {
+            connection,
+            folders: Vec::new(),
+            contents: HashMap::new(),
+            failure: None,
+        }
+    }
 }
 
 /// A worker and the task listening to it. Dropping it silences and stops the worker.
@@ -67,11 +110,7 @@ impl MailState {
         };
         for account in state.accounts.clone() {
             let id = account.id;
-            let mailbox = Mailbox {
-                connection: Self::connect(account, Credentials::Stored, cx),
-                messages: Vec::new(),
-                status: InboxStatus::Syncing,
-            };
+            let mailbox = Mailbox::new(Self::connect(account, Credentials::Stored, cx));
             state.mailboxes.insert(id, mailbox);
         }
         state
@@ -105,32 +144,78 @@ impl MailState {
         &self.login
     }
 
-    /// Messages of the accounts in `scope`, newest first.
-    pub fn messages(&self, scope: AccountScope) -> Vec<Arc<Message>> {
+    /// Messages of `view` for the accounts in `scope`, newest first.
+    pub fn messages(&self, scope: AccountScope, view: &View) -> Vec<Arc<Message>> {
         let mut messages: Vec<_> = self
             .mailboxes
             .iter()
             .filter(|(id, _)| scope.includes(**id))
-            .flat_map(|(_, mailbox)| mailbox.messages.iter().cloned())
+            .filter_map(|(id, mailbox)| mailbox.contents.get(&view.folder(*id, &mailbox.folders)?))
+            .flatten()
+            .filter(|m| *view != View::Starred || m.flagged)
+            .cloned()
             .collect();
         messages.sort_by_key(|m| std::cmp::Reverse((m.received, m.id.uid)));
         messages
     }
 
-    /// The worst status among the accounts in `scope`.
-    pub fn status(&self, scope: AccountScope) -> InboxStatus {
-        let statuses = || {
-            self.mailboxes
-                .iter()
-                .filter(|(id, _)| scope.includes(**id))
-                .map(|(_, mailbox)| &mailbox.status)
-        };
-        if let Some(failed) = statuses().find(|s| matches!(s, InboxStatus::Failed(_))) {
-            failed.clone()
-        } else if statuses().any(|s| *s == InboxStatus::Syncing) {
+    /// The loaded message with this id.
+    pub fn message(&self, id: MessageId) -> Option<Arc<Message>> {
+        self.mailboxes
+            .get(&id.account)?
+            .contents
+            .values()
+            .flatten()
+            .find(|m| m.id == id)
+            .cloned()
+    }
+
+    pub fn inbox_unread(&self, scope: AccountScope) -> usize {
+        self.messages(scope, &View::Role(Role::Inbox))
+            .iter()
+            .filter(|m| m.unread)
+            .count()
+    }
+
+    /// Folders without a role, with the account each belongs to.
+    pub fn custom_folders(&self, scope: AccountScope) -> Vec<(u32, Folder)> {
+        self.accounts
+            .iter()
+            .filter(|a| scope.includes(a.id))
+            .filter_map(|a| Some((a.id, self.mailboxes.get(&a.id)?)))
+            .flat_map(|(id, mailbox)| {
+                mailbox
+                    .folders
+                    .iter()
+                    .filter(|f| f.role.is_none())
+                    .map(move |f| (id, f.clone()))
+            })
+            .collect()
+    }
+
+    /// The worst status of `view` among the accounts in `scope`.
+    pub fn status(&self, scope: AccountScope, view: &View) -> InboxStatus {
+        let mailboxes = || self.mailboxes.iter().filter(|(id, _)| scope.includes(**id));
+        if let Some(error) = mailboxes().find_map(|(_, m)| m.failure.clone()) {
+            InboxStatus::Failed(error)
+        } else if mailboxes().any(|(id, m)| {
+            view.folder(*id, &m.folders)
+                .is_some_and(|folder| !m.contents.contains_key(&folder))
+        }) {
             InboxStatus::Syncing
         } else {
             InboxStatus::Ready
+        }
+    }
+
+    /// Asks the workers to fetch what `view` shows.
+    pub fn open(&mut self, scope: AccountScope, view: &View) {
+        for (id, mailbox) in &self.mailboxes {
+            if scope.includes(*id)
+                && let Some(folder) = view.folder(*id, &mailbox.folders)
+            {
+                mailbox.connection.worker.send(Command::Open(folder));
+            }
         }
     }
 
@@ -164,12 +249,17 @@ impl MailState {
 
     /// Signs out: stops the worker and deletes the saved password.
     pub fn remove_account(&mut self, id: u32, cx: &mut Context<Self>) {
-        self.mailboxes.remove(&id);
+        if let Some(mailbox) = self.mailboxes.remove(&id) {
+            mailbox.connection.worker.forget();
+        }
         if let Some(index) = self.accounts.iter().position(|a| a.id == id) {
             let account = self.accounts.remove(index);
             cx.background_spawn(async move {
                 if let Err(error) = credentials::delete(&account) {
                     eprintln!("could not remove the saved password: {error}");
+                }
+                if let Some(Err(error)) = Cache::for_account(&account).map(|c| c.clear()) {
+                    eprintln!("could not remove the cached mail: {error}");
                 }
             })
             .detach();
@@ -187,7 +277,7 @@ impl MailState {
             else {
                 continue;
             };
-            mailbox.status = InboxStatus::Syncing;
+            mailbox.failure = None;
             // A worker that gave up is started again.
             if !mailbox.connection.worker.send(Command::Refresh) {
                 mailbox.connection = Self::connect(account, Credentials::Stored, cx);
@@ -197,16 +287,64 @@ impl MailState {
     }
 
     pub fn mark_read(&mut self, id: MessageId, cx: &mut Context<Self>) {
+        if self.message(id).is_some_and(|m| m.unread) {
+            self.mark(id, Mark::Read(true), cx);
+        }
+    }
+
+    pub fn toggle_star(&mut self, id: MessageId, cx: &mut Context<Self>) {
+        if let Some(starred) = self.message(id).map(|m| !m.flagged) {
+            self.mark(id, Mark::Starred(starred), cx);
+        }
+    }
+
+    /// Changes a flag, showing it at once and telling the server.
+    fn mark(&mut self, id: MessageId, mark: Mark, cx: &mut Context<Self>) {
         let Some(mailbox) = self.mailboxes.get_mut(&id.account) else {
             return;
         };
-        if let Some(message) = mailbox.messages.iter_mut().find(|m| m.id == id)
-            && message.unread
-        {
-            Arc::make_mut(message).unread = false;
-            mailbox.connection.worker.send(Command::MarkSeen(id.uid));
+        let found = mailbox.contents.values_mut().flatten().find(|m| m.id == id);
+        if let Some(message) = found {
+            let changed = Arc::make_mut(message);
+            match mark {
+                Mark::Read(read) => changed.unread = !read,
+                Mark::Starred(starred) => changed.flagged = starred,
+            }
+            mailbox.connection.worker.send(Command::Mark {
+                folder: message.folder.clone(),
+                uid: id.uid,
+                mark,
+            });
             cx.notify();
         }
+    }
+
+    /// Archives or trashes. A message already there stays where it is: nothing is
+    /// ever deleted for good.
+    pub fn move_message(&mut self, id: MessageId, to: Role, cx: &mut Context<Self>) -> bool {
+        let Some(message) = self.message(id) else {
+            return false;
+        };
+        let Some(mailbox) = self.mailboxes.get_mut(&id.account) else {
+            return false;
+        };
+        let there = mailbox
+            .folders
+            .iter()
+            .any(|f| f.role == Some(to) && f.name == *message.folder);
+        if there {
+            return false;
+        }
+        for messages in mailbox.contents.values_mut() {
+            messages.retain(|m| m.id != id);
+        }
+        mailbox.connection.worker.send(Command::Move {
+            folder: message.folder.clone(),
+            uid: id.uid,
+            to,
+        });
+        cx.notify();
+        true
     }
 
     fn apply(&mut self, id: u32, event: Event, cx: &mut Context<Self>) {
@@ -217,23 +355,21 @@ impl MailState {
                 if let Some((account, connection)) = self.pending.take_if(|(a, _)| a.id == id) {
                     self.accounts.retain(|a| a.id != id);
                     self.accounts.push(account);
-                    self.mailboxes.insert(
-                        id,
-                        Mailbox {
-                            connection,
-                            messages: Vec::new(),
-                            status: InboxStatus::Syncing,
-                        },
-                    );
+                    self.mailboxes.insert(id, Mailbox::new(connection));
                     self.login = LoginStatus::Idle;
                     self.persist(cx);
                     cx.emit(SignedIn(id));
                 }
             }
-            Event::Inbox(messages) => {
+            Event::Folders(folders) => {
                 if let Some(mailbox) = self.mailboxes.get_mut(&id) {
-                    mailbox.messages = messages;
-                    mailbox.status = InboxStatus::Ready;
+                    mailbox.folders = folders;
+                }
+            }
+            Event::Messages { folder, messages } => {
+                if let Some(mailbox) = self.mailboxes.get_mut(&id) {
+                    mailbox.contents.insert(folder, messages);
+                    mailbox.failure = None;
                 }
             }
             Event::Failed(error) => {
@@ -241,7 +377,7 @@ impl MailState {
                     self.pending = None;
                     self.login = LoginStatus::Failed(error);
                 } else if let Some(mailbox) = self.mailboxes.get_mut(&id) {
-                    mailbox.status = InboxStatus::Failed(error);
+                    mailbox.failure = Some(error);
                 }
             }
         }

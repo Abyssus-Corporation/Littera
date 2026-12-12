@@ -11,16 +11,17 @@ use crate::{
     i18n::t,
     mail::models::Message,
     ui::{
-        components::{avatar::Avatar, button::Button},
+        components::{avatar::Avatar, button::Button, linked_text::LinkedText},
         format,
         handler::Handler,
         theme::{CONTENT_EDGE, Theme},
     },
 };
-pub use controls::ViewControls;
-pub use html_cache::{HtmlCache, HtmlImage, HtmlView};
 use controls::zoom_pill;
+pub use controls::{MessageActions, ViewControls};
 use html_body::HtmlBody;
+pub use html_body::PointerHandler;
+pub use html_cache::{HtmlCache, HtmlImage, HtmlView};
 use toolbar::ReaderToolbar;
 
 /// Right column: actions toolbar and the open message (or an empty state).
@@ -31,6 +32,9 @@ pub struct Reader {
     html: HtmlView,
     on_close: Handler,
     controls: ViewControls,
+    actions: MessageActions,
+    on_pointer: PointerHandler,
+    hovered_link: Option<String>,
     on_show_sidebar: Option<Handler>,
     /// Present while remote images are blocked.
     on_load_images: Option<Handler>,
@@ -43,6 +47,8 @@ impl Reader {
         width: f32,
         on_close: Handler,
         controls: ViewControls,
+        actions: MessageActions,
+        on_pointer: PointerHandler,
     ) -> Self {
         Self {
             message,
@@ -50,6 +56,9 @@ impl Reader {
             html: HtmlView::Absent,
             on_close,
             controls,
+            actions,
+            on_pointer,
+            hovered_link: None,
             on_show_sidebar: None,
             on_load_images: None,
         }
@@ -58,6 +67,12 @@ impl Reader {
     /// State of the HTML body; without one the plain text is shown.
     pub fn html(mut self, html: HtmlView) -> Self {
         self.html = html;
+        self
+    }
+
+    /// Shown at the bottom so a link can be checked before clicking it.
+    pub fn hovered_link(mut self, link: Option<String>) -> Self {
+        self.hovered_link = link;
         self
     }
 
@@ -81,9 +96,12 @@ impl Reader {
 impl RenderOnce for Reader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let zoom = self.controls.zoom;
-        let pill = self.message.is_some().then(|| zoom_pill(&self.controls, cx));
+        let pill = self
+            .message
+            .is_some()
+            .then(|| zoom_pill(&self.controls, cx));
         let theme = cx.global::<Theme>();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let (muted, border, surface) = (theme.muted_foreground, theme.border, theme.surface);
         let content = match self.message {
             Some(message) => div()
                 .id("reader-body")
@@ -169,7 +187,13 @@ impl RenderOnce for Reader {
                         .child(Button::new(t().load_images, load))
                 }))
                 .child(match self.html {
-                    HtmlView::Ready(html) => HtmlBody::new(html, Self::body_width(self.width)).into_any_element(),
+                    HtmlView::Ready(html) => HtmlBody::new(
+                        html,
+                        Self::body_width(self.width),
+                        self.on_pointer.clone(),
+                        self.hovered_link.is_some(),
+                    )
+                    .into_any_element(),
                     HtmlView::Loading => div()
                         .text_size(px(13.))
                         .text_color(muted)
@@ -181,7 +205,11 @@ impl RenderOnce for Reader {
                         .gap_3()
                         .text_size(px(14. * zoom))
                         .line_height(px(22. * zoom))
-                        .children(message.body.split("\n\n").map(|p| div().child(p.to_string())))
+                        .children(message.body.split("\n\n").enumerate().map(
+                            |(index, paragraph)| {
+                                div().child(LinkedText::new(("paragraph", index), paragraph))
+                            },
+                        ))
                         .into_any_element(),
                 })
                 .into_any_element(),
@@ -212,10 +240,28 @@ impl RenderOnce for Reader {
                     self.on_close,
                     self.controls.expanded,
                     self.controls.on_toggle_expanded.clone(),
+                    self.actions,
                 )
                 .on_show_sidebar(self.on_show_sidebar),
             )
             .child(content)
             .children(pill)
+            .children(self.hovered_link.map(|link| {
+                div()
+                    .absolute()
+                    .left(px(16.))
+                    .bottom(px(16.))
+                    .max_w(px(self.width - 190.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded_md()
+                    .bg(surface)
+                    .border_1()
+                    .border_color(border)
+                    .text_size(px(11.))
+                    .text_color(muted)
+                    .truncate()
+                    .child(link)
+            }))
     }
 }

@@ -4,12 +4,42 @@ use std::{
     time::Duration,
 };
 
+use imap::extensions::idle::SetReadTimeout;
 use native_tls::{TlsConnector, TlsStream};
 
 use super::MailError;
 use crate::mail::models::ImapSettings;
 
-pub type ImapSession = imap::Session<TlsStream<TcpStream>>;
+pub type ImapSession = imap::Session<Tls>;
+
+/// The TLS stream, wrapped so that IDLE can set a read timeout on it.
+pub struct Tls(TlsStream<TcpStream>);
+
+impl Read for Tls {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+
+impl Write for Tls {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buffer)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl SetReadTimeout for Tls {
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> imap::Result<()> {
+        // IDLE clears its timeout with `None`; ordinary commands must keep one.
+        Ok(self
+            .0
+            .get_ref()
+            .set_read_timeout(timeout.or(Some(IO_TIMEOUT)))?)
+    }
+}
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const IO_TIMEOUT: Duration = Duration::from_secs(60);
@@ -39,14 +69,15 @@ pub fn connect(
     }
     let tcp = tcp.ok_or(last_error)?;
     tcp.set_read_timeout(Some(IO_TIMEOUT)).map_err(connection)?;
-    tcp.set_write_timeout(Some(IO_TIMEOUT)).map_err(connection)?;
+    tcp.set_write_timeout(Some(IO_TIMEOUT))
+        .map_err(connection)?;
 
     let tls = TlsConnector::new()
         .map_err(|error| MailError::Tls(error.to_string()))?
         .connect(&settings.host, tcp)
         .map_err(|error| MailError::Tls(error.to_string()))?;
 
-    let mut client = imap::Client::new(tls);
+    let mut client = imap::Client::new(Tls(tls));
     client.read_greeting()?;
     login(client, user, password)
 }

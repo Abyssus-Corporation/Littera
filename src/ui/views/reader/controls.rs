@@ -1,8 +1,6 @@
 use gpui::{App, IntoElement, div, prelude::*, px};
 
-use crate::ui::{
-    components::icon_button::IconButton, handler::Handler, icons::Icon, theme::Theme,
-};
+use crate::ui::{components::icon_button::IconButton, handler::Handler, icons::Icon, theme::Theme};
 
 /// What the reader needs to offer zoom and the expanded mode.
 pub struct ViewControls {
@@ -13,6 +11,14 @@ pub struct ViewControls {
     pub on_zoom_out: Handler,
     pub on_zoom_reset: Handler,
     pub on_toggle_expanded: Handler,
+}
+
+/// What can be done with the open message.
+pub struct MessageActions {
+    pub starred: bool,
+    pub on_archive: Handler,
+    pub on_trash: Handler,
+    pub on_star: Handler,
 }
 
 /// Floating zoom control: out, current level (click to reset), in.

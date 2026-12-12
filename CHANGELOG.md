@@ -4,6 +4,20 @@ All notable changes to Littera are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/). Until 1.0.0, any release may break things.
 
+## [0.5.0] - 2026-12-12
+
+### Added
+
+- Server folders (Sent, Drafts, Archive, Spam, Trash and custom ones) and a Starred view.
+- On-disk mail cache, so the app opens at once and works offline; removed on sign-out.
+- New mail shows up as it arrives, through IMAP IDLE.
+- Archive, move to Trash and star buttons.
+- Clickable links, with the address shown on hover, and text selection in HTML mail.
+
+### Changed
+
+- The periodic check for mail runs every two minutes, as a fallback to IDLE.
+
 ## [0.4.0] - 2026-12-12
 
 ### Added

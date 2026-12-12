@@ -6,4 +6,4 @@ mod render;
 mod thread;
 
 pub use render::STRIP_HEIGHT;
-pub use thread::{Drawing, Request, RenderThread};
+pub use thread::{Drawing, Input, Output, Pointer, RenderThread, Request};

@@ -2,4 +2,4 @@
 
 mod mail_state;
 
-pub use mail_state::{InboxStatus, LoginStatus, MailState, NewAccount, SignedIn};
+pub use mail_state::{InboxStatus, LoginStatus, MailState, NewAccount, SignedIn, View};
