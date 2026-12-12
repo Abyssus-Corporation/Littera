@@ -11,6 +11,7 @@ use crate::{
         theme::Theme,
         views::{
             Inbox, MailboxSidebar, MessageList, Reader,
+            reader::HtmlCache,
             message_list::SelectHandler,
         },
     },
@@ -31,6 +32,7 @@ pub struct RootView {
     sidebar_open: bool,
     sidebar_epoch: usize,
     focus_handle: FocusHandle,
+    html_cache: HtmlCache,
 }
 
 impl RootView {
@@ -47,6 +49,7 @@ impl RootView {
             sidebar_open: true,
             sidebar_epoch: 0,
             focus_handle,
+            html_cache: HtmlCache::default(),
         }
     }
 
@@ -119,6 +122,13 @@ impl Render for RootView {
             list.on_show_sidebar(on_toggle_sidebar.clone())
         };
 
+        let html = self.html_cache.get(
+            reader_message.as_ref(),
+            Reader::body_width(reader_width),
+            window,
+            cx,
+        );
+
         let theme = cx.global::<Theme>();
 
         div()
@@ -138,7 +148,7 @@ impl Render for RootView {
             )
             .child(Inbox::new(
                 list,
-                Reader::new(reader_message, reader_width, on_close),
+                Reader::new(reader_message, reader_width, on_close).html(html),
                 self.reader_open,
                 self.reader_epoch,
                 reader_width,

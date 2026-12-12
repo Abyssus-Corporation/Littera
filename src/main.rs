@@ -1,4 +1,5 @@
 mod app;
+mod html;
 mod mail;
 mod ui;
 

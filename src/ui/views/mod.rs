@@ -1,7 +1,7 @@
 mod inbox;
 mod mailbox_sidebar;
 pub mod message_list;
-mod reader;
+pub mod reader;
 mod root;
 
 pub use inbox::Inbox;

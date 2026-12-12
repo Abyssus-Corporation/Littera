@@ -1,3 +1,5 @@
+mod html_body;
+mod html_cache;
 mod toolbar;
 
 use gpui::{App, FontWeight, ParentElement, RenderOnce, Window, div, prelude::*, px};
@@ -10,6 +12,8 @@ use crate::{
         theme::{CONTENT_EDGE, Theme},
     },
 };
+pub use html_cache::{HtmlCache, HtmlImage};
+use html_body::HtmlBody;
 use toolbar::ReaderToolbar;
 
 /// Right column: actions toolbar and the open message (or an empty state).
@@ -17,6 +21,7 @@ use toolbar::ReaderToolbar;
 pub struct Reader {
     message: Option<Message>,
     width: f32,
+    html: Option<HtmlImage>,
     on_close: Handler,
 }
 
@@ -26,8 +31,21 @@ impl Reader {
         Self {
             message,
             width,
+            html: None,
             on_close,
         }
+    }
+
+    /// Rendered HTML body; without it the plain text is shown.
+    pub fn html(mut self, html: Option<HtmlImage>) -> Self {
+        self.html = html;
+        self
+    }
+
+    /// Width available to the body inside a reader of `width`.
+    pub fn body_width(width: f32) -> f32 {
+        // Left padding, right padding and the left hairline.
+        width - 24.0 - CONTENT_EDGE - 1.0
     }
 }
 
@@ -101,15 +119,18 @@ impl RenderOnce for Reader {
                                 ),
                         ),
                 )
-                .child(
-                    div()
+                .child(match self.html {
+                    Some(html) => HtmlBody::new(html).into_any_element(),
+                    None => div()
                         .flex()
                         .flex_col()
                         .gap_3()
                         .text_size(px(14.))
                         .line_height(px(22.))
-                        .children(message.body.split("\n\n").map(|p| div().child(p.to_string()))),
-                ).into_any_element(),
+                        .children(message.body.split("\n\n").map(|p| div().child(p.to_string())))
+                        .into_any_element(),
+                })
+                .into_any_element(),
             None => div()
                 .flex()
                 .flex_1()
