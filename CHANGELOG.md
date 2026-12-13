@@ -6,6 +6,11 @@ All notable changes to Littera are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Built-in updater on macOS and Windows: checks GitHub releases, verifies the download and
+  offers to restart.
+
 ### Changed
 
 - Builds and tests run on GitHub only when a version is tagged.

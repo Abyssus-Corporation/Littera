@@ -7,7 +7,7 @@ use gpui::{App, FontWeight, RenderOnce, Window, div, prelude::*, px};
 use crate::{
     config::{autostart, settings::Settings},
     i18n::t,
-    state::Preferences,
+    state::{Preferences, UpdateStatus, Updater},
     ui::{
         actions::QuitCompletely,
         components::{button::Button, menu::menu_surface, toggle::Toggle},
@@ -80,6 +80,31 @@ impl RenderOnce for SettingsPanel {
             strings.background_needs_bundle
         };
 
+        let auto_update = Toggle::new("auto-update", settings.auto_update)
+            .on_click(Some(flip(|s| s.auto_update = !s.auto_update)));
+        let status = Updater::status(cx);
+        let update_hint = match &status {
+            UpdateStatus::Idle => (strings.version)(env!("CARGO_PKG_VERSION")),
+            UpdateStatus::Checking => strings.checking.to_string(),
+            UpdateStatus::UpToDate => strings.up_to_date.to_string(),
+            UpdateStatus::Downloading(version) => (strings.downloading)(version),
+            UpdateStatus::Ready(version) => (strings.update_ready)(version),
+            UpdateStatus::Available(version) => (strings.update_available)(version),
+            UpdateStatus::Failed(error) => format!("{} ({error})", strings.update_failed),
+        };
+        let update_button = if matches!(status, UpdateStatus::Ready(_)) {
+            Button::new(
+                strings.restart,
+                Rc::new(|_: &mut Window, cx: &mut App| Updater::restart(cx)),
+            )
+            .primary()
+        } else {
+            Button::new(
+                strings.check_updates,
+                Rc::new(|_: &mut Window, cx: &mut App| Updater::check(cx)),
+            )
+        };
+
         let panel = menu_surface(cx)
             .w(px(400.))
             .p_4()
@@ -98,6 +123,18 @@ impl RenderOnce for SettingsPanel {
             .child(row(strings.preview, strings.preview_hint, preview, cx))
             .child(row(strings.sound, strings.sound_hint, sound, cx))
             .child(row(strings.background, background_hint, background, cx))
+            .child(row(strings.auto_update, "github.com", auto_update, cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .py_2()
+                    .text_size(px(11.))
+                    .child(update_hint)
+                    .child(update_button),
+            )
             .child(
                 div()
                     .flex()

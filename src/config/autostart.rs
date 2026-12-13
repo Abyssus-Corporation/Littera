@@ -5,6 +5,10 @@ use std::{env, io};
 /// The flag a login start is given.
 pub const BACKGROUND_FLAG: &str = "--background";
 
+/// Given to the copy started by an update, which waits for the old one to exit.
+#[cfg(target_os = "windows")]
+pub const UPDATED_FLAG: &str = "--updated";
+
 /// Whether this build can run in the background. On macOS notifications and login
 /// items need the app bundle; on Windows a development build stays out of the login items.
 pub fn available() -> bool {

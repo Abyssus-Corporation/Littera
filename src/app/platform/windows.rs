@@ -30,6 +30,21 @@ pub fn chime() {
 /// A named event both tells whether a copy is already running and, when set, asks that
 /// copy to show its window.
 pub fn claim_instance(show_other: bool) -> Launch {
+    // After an update the old copy is still on its way out.
+    let updated = std::env::args().any(|arg| arg == crate::config::autostart::UPDATED_FLAG);
+    let mut attempts = if updated { 50 } else { 0 };
+    loop {
+        match try_claim(show_other && attempts == 0) {
+            Launch::Duplicate if attempts > 0 => {
+                attempts -= 1;
+                thread::sleep(std::time::Duration::from_millis(200));
+            }
+            launch => return launch,
+        }
+    }
+}
+
+fn try_claim(show_other: bool) -> Launch {
     // SAFETY: valid static name; the handle is checked before use.
     let (event, existed) = unsafe {
         let event = CreateEventW(ptr::null(), 0, 0, w!("Local\\com.abyssus.littera.show"));

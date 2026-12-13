@@ -8,7 +8,7 @@ use gpui_platform::application;
 
 use crate::{
     config::{autostart::BACKGROUND_FLAG, settings},
-    state::Preferences,
+    state::{Preferences, Updater},
     ui::{actions::{Quit, QuitCompletely}, icons::Assets, theme::Theme},
 };
 
@@ -30,6 +30,12 @@ pub fn run() {
         cx.on_action(|_: &QuitCompletely, cx| cx.quit());
 
         controller::start(cx);
+        Updater::start(cx);
+        // Left behind by the last update on Windows.
+        #[cfg(target_os = "windows")]
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::fs::remove_file(exe.with_extension("old.exe"));
+        }
         if let Some(requests) = show_requests {
             cx.spawn(async move |cx| {
                 while requests.recv().await.is_ok() {

@@ -18,6 +18,8 @@ pub struct Settings {
     pub notification_sound: bool,
     /// Keep checking for mail with the app closed, starting at login.
     pub background: bool,
+    /// Download new versions from GitHub as they are released.
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -29,6 +31,7 @@ impl Default for Settings {
             notification_sound: true,
             // Adds a login item, so only when asked for.
             background: false,
+            auto_update: true,
         }
     }
 }

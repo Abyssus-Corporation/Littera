@@ -11,6 +11,7 @@ mod notifications;
 mod state;
 mod storage;
 mod ui;
+mod update;
 
 fn main() {
     app::run();

@@ -35,6 +35,7 @@ async-channel = "2"
 unicode-segmentation = "1"
 ureq = "3"
 imap-proto = "0.16.7"
+sha2 = "0.11"
 
 # Native window chrome (macOS only).
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -55,6 +56,7 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 # Embeds the icon and version details in the Windows executable.
 [build-dependencies]
