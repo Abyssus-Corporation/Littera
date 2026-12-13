@@ -1,0 +1,58 @@
+# Pushing a tag like v0.7.0 builds both systems and publishes what the installers download.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo build --release --locked --target aarch64-apple-darwin
+      - run: cargo build --release --locked --target x86_64-apple-darwin
+      - run: |
+          lipo -create -output target/littera-universal \
+            target/aarch64-apple-darwin/release/littera target/x86_64-apple-darwin/release/littera
+          LITTERA_BINARY=target/littera-universal ./scripts/bundle-macos.sh
+          ditto -c -k --keepParent target/Littera.app Littera-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: Littera-macos.zip
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked
+      - run: Compress-Archive -Path target/release/littera.exe -DestinationPath Littera-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: Littera-windows-x64.zip
+
+  publish:
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Check the tag matches Cargo.toml
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: cd dist && sha256sum *.zip > SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --title "Littera ${GITHUB_REF_NAME#v}" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

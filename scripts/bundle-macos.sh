@@ -3,14 +3,19 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-cargo build --release
+# LITTERA_BINARY packages an executable built elsewhere (the universal one in releases).
+binary=${LITTERA_BINARY:-}
+if [ -z "$binary" ]; then
+  cargo build --release
+  binary=target/release/littera
+fi
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 app=target/Littera.app
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp assets/icons/Littera.icns "$app/Contents/Resources/"
-cp target/release/littera "$app/Contents/MacOS/Littera"
+cp "$binary" "$app/Contents/MacOS/Littera"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

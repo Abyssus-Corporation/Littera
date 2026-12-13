@@ -6,12 +6,12 @@ use std::{env, io};
 pub const BACKGROUND_FLAG: &str = "--background";
 
 /// Whether this build can run in the background. On macOS notifications and login
-/// items need the app bundle.
+/// items need the app bundle; on Windows a development build stays out of the login items.
 pub fn available() -> bool {
     if cfg!(target_os = "macos") {
         env::current_exe().is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"))
     } else {
-        cfg!(target_os = "windows")
+        cfg!(all(target_os = "windows", not(debug_assertions)))
     }
 }
 
@@ -53,24 +53,19 @@ pub fn set(enabled: bool) -> io::Result<()> {
 
 #[cfg(target_os = "windows")]
 pub fn set(enabled: bool) -> io::Result<()> {
-    use std::process::Command;
+    use windows_registry::CURRENT_USER;
 
-    const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-    let mut reg = Command::new("reg");
+    const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    let key = CURRENT_USER.create(KEY).map_err(io::Error::other)?;
     if enabled {
         let command = format!("\"{}\" {BACKGROUND_FLAG}", env::current_exe()?.display());
-        reg.args([
-            "add", KEY, "/v", "Littera", "/t", "REG_SZ", "/d", &command, "/f",
-        ]);
+        key.set_string("Littera", &command)
+            .map_err(io::Error::other)
     } else {
-        reg.args(["delete", KEY, "/v", "Littera", "/f"]);
+        // Fails when there is nothing to remove, which is fine.
+        let _ = key.remove_value("Littera");
+        Ok(())
     }
-    let status = reg.status()?;
-    // Deleting a value that is not there fails, which is fine.
-    if enabled && !status.success() {
-        return Err(io::Error::other("could not write the registry"));
-    }
-    Ok(())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]

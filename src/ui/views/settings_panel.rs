@@ -65,15 +65,11 @@ impl RenderOnce for SettingsPanel {
                 .notifications
                 .then(|| flip(|s| s.notification_preview = !s.notification_preview)),
         );
-        // Windows toasts always use the system sound.
-        let sound = cfg!(target_os = "macos").then(|| {
-            let toggle = Toggle::new("sound", settings.notification_sound).on_click(
-                settings
-                    .notifications
-                    .then(|| flip(|s| s.notification_sound = !s.notification_sound)),
-            );
-            row(strings.sound, strings.sound_hint, toggle, cx).into_any_element()
-        });
+        let sound = Toggle::new("sound", settings.notification_sound).on_click(
+            settings
+                .notifications
+                .then(|| flip(|s| s.notification_sound = !s.notification_sound)),
+        );
         // A development build can still switch off what a bundled one switched on.
         let background = Toggle::new("background", settings.background).on_click(
             (can_run || settings.background).then(|| flip(|s| s.background = !s.background)),
@@ -100,7 +96,7 @@ impl RenderOnce for SettingsPanel {
                 cx,
             ))
             .child(row(strings.preview, strings.preview_hint, preview, cx))
-            .children(sound)
+            .child(row(strings.sound, strings.sound_hint, sound, cx))
             .child(row(strings.background, background_hint, background, cx))
             .child(
                 div()

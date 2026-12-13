@@ -4,6 +4,20 @@ All notable changes to Littera are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/). Until 1.0.0, any release may break things.
 
+## [0.7.0] - 2026-12-13
+
+### Added
+
+- Windows: app icon, notification sound and its setting, and `scripts/install-windows.ps1`.
+- Windows: a single running copy; opening Littera again brings its window up.
+- Continuous integration on macOS and Windows.
+- One-line installers for macOS (`curl | sh`) and Windows (`irm | iex`), with checksum
+  verification and uninstall, and a workflow that publishes what they download.
+
+### Fixed
+
+- Windows: the login item no longer flashes a console window, and debug builds do not register one.
+
 ## [0.6.0] - 2026-12-12
 
 ### Added

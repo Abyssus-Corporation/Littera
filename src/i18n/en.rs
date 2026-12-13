@@ -17,7 +17,7 @@ pub const STRINGS: Strings = Strings {
     preview_hint: "Turn off to keep mail out of the notification.",
     background: "Run in the background",
     background_hint: "Keep checking with the app closed, and start at login.",
-    background_needs_bundle: "Needs the packaged app (Littera.app).",
+    background_needs_bundle: "Only available in the packaged app.",
     quit: "Quit Littera",
     done: "Done",
     folders: "Folders",

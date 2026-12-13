@@ -14,6 +14,9 @@ use crate::{
 
 pub fn run() {
     let background = std::env::args().any(|arg| arg == BACKGROUND_FLAG);
+    let platform::Launch::First(show_requests) = platform::claim_instance(!background) else {
+        return;
+    };
     let application = application().with_assets(Assets);
     // Opening the app again while it runs in the background.
     application.on_reopen(|cx| controller::show(None, cx));
@@ -27,6 +30,14 @@ pub fn run() {
         cx.on_action(|_: &QuitCompletely, cx| cx.quit());
 
         controller::start(cx);
+        if let Some(requests) = show_requests {
+            cx.spawn(async move |cx| {
+                while requests.recv().await.is_ok() {
+                    cx.update(|cx| controller::show(None, cx));
+                }
+            })
+            .detach();
+        }
         if background {
             cx.set_activation_policy(ActivationPolicy::Accessory);
         } else {

@@ -10,7 +10,7 @@
 <img alt="ui" src="https://img.shields.io/badge/ui-GPUI-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
 <img alt="html" src="https://img.shields.io/badge/html-Blitz-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
 <img alt="platforms" src="https://img.shields.io/badge/platforms-macOS%20%7C%20Windows-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
-<img alt="version" src="https://img.shields.io/badge/version-0.6.0-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
+<img alt="version" src="https://img.shields.io/badge/version-0.7.0-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
 <img alt="license" src="https://img.shields.io/badge/license-GPL--3.0-8a6d3b?style=for-the-badge&labelColor=1a1b26" />
 
 </div>
@@ -80,6 +80,34 @@ Generic components know nothing about email, and the renderer knows nothing abou
 
 ---
 
+## 📦 Install
+
+**macOS**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Abyssus-Corporation/Littera/main/scripts/install.sh | sh
+```
+
+**Windows** (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/Abyssus-Corporation/Littera/main/scripts/install.ps1 | iex
+```
+
+Both download the latest release, check it against its SHA-256 and install for your user, without
+administrator rights. Running the same line again updates. To uninstall, keeping your accounts and
+cached mail:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Abyssus-Corporation/Littera/main/scripts/install.sh | sh -s -- --uninstall
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/Abyssus-Corporation/Littera/main/scripts/install.ps1))) -Uninstall
+```
+
+---
+
 ## 🔔 Notifications and background
 
 Both are set in **Settings**, in the account menu. Running in the background is off by default:
@@ -96,6 +124,15 @@ open target/Littera.app
 Copy it to `/Applications` before turning background mode on, so the login item keeps pointing at it.
 The bundle is only signed ad hoc, so macOS asks for keychain access again after each rebuild.
 
+On Windows, install a release build for the current user, with a Start menu shortcut:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
+```
+
+Background mode is only offered in release builds. Opening Littera again while it runs in the
+background brings its window back.
+
 ---
 
 ## 🚧 Known limitations
@@ -110,7 +147,7 @@ The bundle is only signed ad hoc, so macOS asks for keychain access again after 
 - Loading remote images fetches all of them, including any tracking pixel.
 - Very long HTML messages are cut off.
 - Search, compose, reply and forward are visual only.
-- Windows support has not been tested yet.
+- The Windows version compiles but has not been tried on a real Windows machine yet.
 
 ---
 
@@ -181,7 +218,8 @@ The first build takes a few minutes.
 - [ ] Sending over SMTP
 - [x] Local storage and offline cache
 - [x] Clickable links, text selection and opt-in remote images
-- [ ] Windows testing and builds
+- [x] Windows builds
+- [ ] Testing on real Windows
 
 ---
 
