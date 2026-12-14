@@ -13,9 +13,12 @@ use std::{
 use imap::{extensions::idle::WaitOutcome, types::UnsolicitedResponse};
 
 use super::Command;
-use crate::mail::{
-    imap::{self as mail_imap, MailError},
-    models::Account,
+use crate::{
+    accounts::auth,
+    mail::{
+        imap::{self as mail_imap, MailError},
+        models::Account,
+    },
 };
 
 /// How often IDLE is renewed, which is also how long stopping may take.
@@ -58,7 +61,8 @@ fn watch(
     commands: &mpsc::Sender<Command>,
     stop: &AtomicBool,
 ) -> Result<(), MailError> {
-    let mut session = mail_imap::connect(&account.imap, &account.email, password)?;
+    let secret = auth::secret(account, password).map_err(MailError::Connection)?;
+    let mut session = mail_imap::connect(&account.imap, &account.email, &secret)?;
     if !session.capabilities()?.has_str("IDLE") {
         return Ok(());
     }

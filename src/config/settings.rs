@@ -6,6 +6,22 @@ use serde::{Deserialize, Serialize};
 
 use super::paths::config_dir;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Language {
+    #[default]
+    System,
+    English,
+    Portuguese,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -18,6 +34,12 @@ pub struct Settings {
     pub notification_sound: bool,
     /// Keep checking for mail with the app closed, starting at login.
     pub background: bool,
+    pub theme: ThemeChoice,
+    pub language: Language,
+    /// Fetch remote images (and with them tracking pixels) without asking.
+    pub load_images: bool,
+    /// How long a sent message waits, so it can be called back.
+    pub undo_seconds: u8,
     /// Download new versions from GitHub as they are released.
     pub auto_update: bool,
 }
@@ -32,6 +54,10 @@ impl Default for Settings {
             // Adds a login item, so only when asked for.
             background: false,
             auto_update: true,
+            theme: ThemeChoice::System,
+            language: Language::System,
+            load_images: false,
+            undo_seconds: 5,
         }
     }
 }

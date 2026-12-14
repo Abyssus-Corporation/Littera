@@ -115,6 +115,24 @@ impl Cache {
     }
 }
 
+/// Bytes used by every account's cached mail.
+pub fn total_size() -> u64 {
+    fn size(path: &Path) -> u64 {
+        let Ok(entries) = fs::read_dir(path) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .map(|entry| match entry.metadata() {
+                Ok(meta) if meta.is_dir() => size(&entry.path()),
+                Ok(meta) => meta.len(),
+                Err(_) => 0,
+            })
+            .sum()
+    }
+    data_dir().map_or(0, |dir| size(&dir.join("mail")))
+}
+
 fn read_json<T: for<'a> Deserialize<'a>>(path: &Path) -> Option<T> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }

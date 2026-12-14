@@ -7,8 +7,8 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
-    Backspace, Copy, Cut, Delete, End, Home, Left, Paste, Right, SelectAll, SelectLeft,
-    SelectRight, TextInput, TextInputEvent,
+    Backspace, Copy, Cut, Delete, Down, End, Home, Left, Paste, Redo, Right, SelectAll,
+    SelectDown, SelectLeft, SelectRight, SelectUp, Submit, TextInput, TextInputEvent, Undo, Up,
 };
 
 const BULLET: &str = "•";
@@ -72,11 +72,113 @@ impl TextInput {
     }
 
     pub(super) fn home(&mut self, _: &Home, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(0, window, cx);
+        let offset = self.row_edge(false).unwrap_or(0);
+        self.move_to(offset, window, cx);
     }
 
     pub(super) fn end(&mut self, _: &End, window: &mut Window, cx: &mut Context<Self>) {
-        self.move_to(self.content.len(), window, cx);
+        let offset = self.row_edge(true).unwrap_or(self.content.len());
+        self.move_to(offset, window, cx);
+    }
+
+    /// The start or end of the caret's visual row, in a multi-line field.
+    fn row_edge(&self, end: bool) -> Option<usize> {
+        if !self.multiline || self.content.is_empty() {
+            return None;
+        }
+        let caret = self.area.position(self.cursor_offset());
+        let x = if end { Pixels::MAX } else { Pixels::ZERO };
+        Some(self.area.offset(point(x, caret.y)))
+    }
+
+    /// The offset one visual row above or below the caret.
+    fn row_away(&self, rows: f32) -> usize {
+        let edge = if rows < 0. { 0 } else { self.content.len() };
+        if !self.multiline || self.content.is_empty() {
+            return edge;
+        }
+        let caret = self.area.position(self.cursor_offset());
+        let y = caret.y + self.area.line_height * rows;
+        if y < Pixels::ZERO {
+            return 0;
+        }
+        self.area.offset(point(caret.x, y))
+    }
+
+    pub(super) fn up(&mut self, _: &Up, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.row_away(-1.), window, cx);
+    }
+
+    pub(super) fn down(&mut self, _: &Down, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.row_away(1.), window, cx);
+    }
+
+    pub(super) fn select_up(&mut self, _: &SelectUp, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_to(self.row_away(-1.), window, cx);
+    }
+
+    pub(super) fn select_down(
+        &mut self,
+        _: &SelectDown,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_to(self.row_away(1.), window, cx);
+    }
+
+    pub(super) fn submit(&mut self, _: &Submit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.multiline {
+            self.replace_text_in_range(None, "\n", window, cx);
+        } else {
+            cx.emit(TextInputEvent::Submit);
+        }
+    }
+
+    pub(super) fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(earlier) = self.undo.pop() {
+            self.redo.push((self.content.clone(), self.selected_range.clone()));
+            self.restore(earlier, window, cx);
+        }
+    }
+
+    pub(super) fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(later) = self.redo.pop() {
+            self.undo.push((self.content.clone(), self.selected_range.clone()));
+            self.restore(later, window, cx);
+        }
+    }
+
+    fn restore(
+        &mut self,
+        (content, selected): (SharedString, Range<usize>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.content = content;
+        self.selected_range = selected;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.follow_caret = true;
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.emit(TextInputEvent::Changed);
+        cx.notify();
+    }
+
+    /// Keeps what an edit is about to replace. Typing within a word is one step.
+    fn remember(&mut self, new_text: &str) {
+        let joins = new_text.chars().count() == 1
+            && !new_text.contains(char::is_whitespace)
+            && self.selected_range.is_empty()
+            && self.content[..self.selected_range.start]
+                .ends_with(|c: char| !c.is_whitespace());
+        if !joins || self.undo.is_empty() {
+            self.undo
+                .push((self.content.clone(), self.selected_range.clone()));
+            if self.undo.len() > 200 {
+                self.undo.remove(0);
+            }
+        }
+        self.redo.clear();
     }
 
     pub(super) fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -134,7 +236,13 @@ impl TextInput {
 
     pub(super) fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text.replace("\n", " "), window, cx);
+            let text = text.replace("\r\n", "\n");
+            let text = if self.multiline {
+                text
+            } else {
+                text.replace('\n', " ")
+            };
+            self.replace_text_in_range(None, &text, window, cx);
         }
     }
 
@@ -157,6 +265,7 @@ impl TextInput {
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
         self.selected_range = offset..offset;
         self.selection_reversed = false;
+        self.follow_caret = true;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify()
     }
@@ -172,6 +281,12 @@ impl TextInput {
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
         if self.content.is_empty() {
             return 0;
+        }
+        if self.multiline {
+            return self.last_bounds.map_or(0, |bounds| {
+                let local = position - bounds.origin;
+                self.area.offset(point(local.x, local.y + self.scroll_y))
+            });
         }
 
         let (Some(bounds), Some(line)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
@@ -193,6 +308,7 @@ impl TextInput {
         } else {
             self.selected_range.end = offset
         };
+        self.follow_caret = true;
         if self.selected_range.end < self.selected_range.start {
             self.selection_reversed = !self.selection_reversed;
             self.selected_range = self.selected_range.end..self.selected_range.start;
@@ -329,6 +445,8 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
 
+        self.remember(new_text);
+        self.follow_caret = true;
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -386,6 +504,14 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        if self.multiline {
+            let at = self.area.position(self.offset_from_utf16(range_utf16.start));
+            let origin = bounds.origin + point(at.x, at.y - self.scroll_y);
+            return Some(Bounds::new(
+                origin,
+                gpui::size(gpui::px(1.), self.area.line_height),
+            ));
+        }
         let last_layout = self.last_layout.as_ref()?;
         if last_layout.text != self.display_text() && !self.content.is_empty() {
             return None;
@@ -422,6 +548,10 @@ impl EntityInputHandler for TextInput {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let line_point = self.last_bounds?.localize(&point)?;
+        if self.multiline {
+            let at = gpui::point(line_point.x, line_point.y + self.scroll_y);
+            return Some(self.offset_to_utf16(self.area.offset(at)));
+        }
         let last_layout = self.last_layout.as_ref()?;
 
         if last_layout.text != self.display_text() && !self.content.is_empty() {

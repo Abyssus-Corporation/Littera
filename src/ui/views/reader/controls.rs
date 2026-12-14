@@ -19,6 +19,10 @@ pub struct MessageActions {
     pub on_archive: Handler,
     pub on_trash: Handler,
     pub on_star: Handler,
+    pub on_reply: Handler,
+    pub on_reply_all: Handler,
+    pub on_forward: Handler,
+    pub on_more: Handler,
 }
 
 /// Floating zoom control: out, current level (click to reset), in.

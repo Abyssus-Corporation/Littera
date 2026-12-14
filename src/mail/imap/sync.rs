@@ -1,7 +1,7 @@
 //! Keeping the newest messages of one folder, and changing them on the server.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::{Read, Write},
     sync::Arc,
 };
@@ -34,6 +34,10 @@ pub struct FolderSync {
     uid_validity: Option<u32>,
     known: HashMap<u32, Arc<Message>>,
     cache: Option<Cache>,
+    /// How many of the newest to keep; grows when older mail is asked for.
+    window: u32,
+    /// Found by searching: kept although older than the window.
+    found: HashSet<u32>,
 }
 
 impl FolderSync {
@@ -45,6 +49,8 @@ impl FolderSync {
             uid_validity: None,
             known: HashMap::new(),
             cache,
+            window: WINDOW,
+            found: HashSet::new(),
         };
         if let Some(cache) = folder.cache.clone() {
             let index = cache.index(name);
@@ -80,8 +86,28 @@ impl FolderSync {
 
         let mut listed = HashMap::new();
         if mailbox.exists > 0 {
-            let first = mailbox.exists.saturating_sub(WINDOW - 1).max(1);
+            let first = mailbox.exists.saturating_sub(self.window - 1).max(1);
             let listing = session.fetch(format!("{first}:{}", mailbox.exists), "(UID FLAGS)")?;
+            for fetch in listing.iter() {
+                if let Some(uid) = fetch.uid {
+                    let flags = Flags {
+                        unread: !fetch.flags().contains(&Flag::Seen),
+                        flagged: fetch.flags().contains(&Flag::Flagged),
+                    };
+                    listed.insert(uid, flags);
+                }
+            }
+        }
+
+        // Older finds stay only while the server still has them.
+        let older: Vec<String> = self
+            .found
+            .iter()
+            .filter(|uid| !listed.contains_key(uid))
+            .map(u32::to_string)
+            .collect();
+        if !older.is_empty() {
+            let listing = session.uid_fetch(older.join(","), "(UID FLAGS)")?;
             for fetch in listing.iter() {
                 if let Some(uid) = fetch.uid {
                     let flags = Flags {
@@ -110,19 +136,7 @@ impl FolderSync {
             .map(u32::to_string)
             .collect();
         if !missing.is_empty() {
-            // PEEK: downloading must not mark anything as read.
-            let fetched = session.uid_fetch(missing.join(","), "(UID BODY.PEEK[])")?;
-            for fetch in fetched.iter() {
-                let (Some(uid), Some(raw)) = (fetch.uid, fetch.body()) else {
-                    continue;
-                };
-                if let Some(cache) = &self.cache
-                    && let Err(error) = cache.save_message(&self.name, uid, raw)
-                {
-                    eprintln!("could not cache a message: {error}");
-                }
-                self.insert(uid, raw, Flags::default());
-            }
+            self.download(session, &missing)?;
         }
 
         for (uid, message) in &mut self.known {
@@ -133,6 +147,88 @@ impl FolderSync {
                 (message.unread, message.flagged) = (flags.unread, flags.flagged);
             }
         }
+        self.save_index();
+        Ok(())
+    }
+
+    fn download<T: Read + Write>(
+        &mut self,
+        session: &mut imap::Session<T>,
+        uids: &[String],
+    ) -> Result<(), MailError> {
+        // PEEK: downloading must not mark anything as read.
+        let fetched = session.uid_fetch(uids.join(","), "(UID BODY.PEEK[])")?;
+        for fetch in fetched.iter() {
+            let (Some(uid), Some(raw)) = (fetch.uid, fetch.body()) else {
+                continue;
+            };
+            if let Some(cache) = &self.cache
+                && let Err(error) = cache.save_message(&self.name, uid, raw)
+            {
+                eprintln!("could not cache a message: {error}");
+            }
+            self.insert(uid, raw, Flags::default());
+        }
+        Ok(())
+    }
+
+    /// Reaches further back on the next sync.
+    pub fn older(&mut self) {
+        self.window = self.window.saturating_add(WINDOW);
+    }
+
+    /// Asks the server for messages mentioning `words`, including ones not loaded.
+    pub fn search<T: Read + Write>(
+        &mut self,
+        session: &mut imap::Session<T>,
+        words: &str,
+    ) -> Result<(), MailError> {
+        // A quoted IMAP string cannot hold line breaks; escape the two specials.
+        let words: String = words
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        session.select(&*self.name)?;
+        let mut uids: Vec<u32> = session
+            .uid_search(format!("CHARSET UTF-8 TEXT \"{words}\""))?
+            .into_iter()
+            .collect();
+        uids.sort_unstable_by(|a, b| b.cmp(a));
+        uids.truncate(WINDOW as usize);
+        let missing: Vec<String> = uids
+            .iter()
+            .filter(|uid| !self.known.contains_key(uid))
+            .map(u32::to_string)
+            .collect();
+        self.found.extend(uids);
+        if !missing.is_empty() {
+            self.download(session, &missing)?;
+        }
+        // The next sync fills in the flags of what was just downloaded.
+        self.sync(session)
+    }
+
+    /// Removes one message for good. Only offered inside the Trash.
+    pub fn delete<T: Read + Write>(
+        &mut self,
+        session: &mut imap::Session<T>,
+        uid: u32,
+    ) -> Result<(), MailError> {
+        // Without UIDPLUS, expunging would take everything marked by any client.
+        if !session.capabilities()?.has_str("UIDPLUS") {
+            return Err(MailError::Protocol(
+                "the server cannot delete a single message".into(),
+            ));
+        }
+        session.select(&*self.name)?;
+        let uid_set = uid.to_string();
+        session.uid_store(&uid_set, "+FLAGS.SILENT (\\Deleted)")?;
+        session.uid_expunge(&uid_set)?;
+        self.known.remove(&uid);
+        self.found.remove(&uid);
+        self.uncache(uid);
         self.save_index();
         Ok(())
     }

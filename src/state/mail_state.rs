@@ -1,16 +1,25 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use gpui::{AppContext, Context, EventEmitter, Task};
 
 use crate::{
-    accounts::{credentials, store},
+    accounts::{credentials, oauth, store},
+    config::oauth_apps,
     notifications::Tracker,
     mail::{
         engine::{self, Command, Credentials, Event, MailError, Mark, WorkerHandle},
-        models::{Account, AccountScope, Folder, ImapSettings, Message, MessageId, Role},
+        models::{Address, Account, AccountScope, AuthKind, Folder, ImapSettings, Message, MessageId, Role},
     },
     storage::cache::Cache,
 };
+
+use super::Outbox;
 
 /// What the sign-in form collects.
 pub struct NewAccount {
@@ -18,6 +27,7 @@ pub struct NewAccount {
     pub email: String,
     pub password: String,
     pub imap: ImapSettings,
+    pub auth: AuthKind,
 }
 
 #[derive(Clone, PartialEq)]
@@ -88,6 +98,12 @@ struct Connection {
     _listener: Task<()>,
 }
 
+/// A sign-in waiting for the person to finish in the browser.
+struct BrowserSignIn {
+    cancel: Arc<AtomicBool>,
+    _task: Task<()>,
+}
+
 /// Emitted when a sign-in succeeds.
 pub struct SignedIn(pub u32);
 
@@ -101,6 +117,8 @@ pub struct MailState {
     pending: Option<(Account, Connection)>,
     login: LoginStatus,
     tracker: Tracker,
+    browser: Option<BrowserSignIn>,
+    pub(super) outbox: Outbox,
 }
 
 impl EventEmitter<SignedIn> for MailState {}
@@ -114,6 +132,8 @@ impl MailState {
             pending: None,
             login: LoginStatus::Idle,
             tracker: Tracker::load(),
+            browser: None,
+            outbox: Outbox::default(),
         };
         for account in state.accounts.clone() {
             let id = account.id;
@@ -145,6 +165,44 @@ impl MailState {
 
     pub fn accounts(&self) -> &[Account] {
         &self.accounts
+    }
+
+    pub fn account(&self, id: u32) -> Option<&Account> {
+        self.accounts.iter().find(|a| a.id == id)
+    }
+
+    /// Everyone seen in the downloaded mail, most frequent first.
+    pub fn contacts(&self) -> Vec<Address> {
+        let mut seen: HashMap<String, (usize, Address)> = HashMap::new();
+        for message in self.everything(AccountScope::All) {
+            let sender = Address {
+                name: Some(message.sender_name.clone())
+                    .filter(|name| *name != message.sender_email),
+                email: message.sender_email.clone(),
+            };
+            let others = message.to.iter().chain(&message.cc).cloned();
+            for address in std::iter::once(sender).chain(others) {
+                let key = address.email.to_lowercase();
+                let own = |a: &Account| a.email.eq_ignore_ascii_case(&key);
+                if key.is_empty() || self.accounts.iter().any(own) {
+                    continue;
+                }
+                let entry = seen.entry(key).or_insert((0, address.clone()));
+                entry.0 += 1;
+                if entry.1.name.is_none() {
+                    entry.1.name = address.name;
+                }
+            }
+        }
+        let mut contacts: Vec<_> = seen.into_values().collect();
+        contacts.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.email.cmp(&b.1.email)));
+        contacts.into_iter().map(|(_, address)| address).collect()
+    }
+
+    pub(super) fn command(&mut self, account: u32, command: Command) {
+        if let Some(mailbox) = self.mailboxes.get(&account) {
+            mailbox.connection.worker.send(command);
+        }
     }
 
     pub fn login_status(&self) -> &LoginStatus {
@@ -240,6 +298,9 @@ impl MailState {
             name: new.name,
             email: new.email,
             imap: new.imap,
+            auth: new.auth,
+            smtp: existing.and_then(|a| a.smtp.clone()),
+            signature: existing.map(|a| a.signature.clone()).unwrap_or_default(),
         };
         let connection = Self::connect(account.clone(), Credentials::New(new.password), cx);
         self.pending = Some((account, connection));
@@ -247,11 +308,100 @@ impl MailState {
         cx.notify();
     }
 
+    /// Signs in through the provider's page, opened in the browser.
+    pub fn sign_in_with(&mut self, kind: AuthKind, cx: &mut Context<Self>) {
+        let apps = oauth_apps::load();
+        let pending = match oauth::begin(kind, &apps) {
+            Ok(pending) => pending,
+            Err(error) => {
+                self.login = LoginStatus::Failed(MailError::Protocol(error));
+                cx.notify();
+                return;
+            }
+        };
+        cx.open_url(&pending.url);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancelled = cancel.clone();
+        let finished =
+            cx.background_spawn(async move { oauth::finish(pending, &apps, &cancelled) });
+        let task = cx.spawn(async move |state, cx| {
+            let outcome = finished.await;
+            let _ = state.update(cx, |state, cx| {
+                state.browser = None;
+                match (outcome, oauth::imap_server(kind)) {
+                    (Ok(signed), Some(imap)) => state.sign_in(
+                        NewAccount {
+                            name: signed.name,
+                            email: signed.email,
+                            password: signed.refresh_token,
+                            imap,
+                            auth: kind,
+                        },
+                        cx,
+                    ),
+                    (Err(error), _) => {
+                        state.login = LoginStatus::Failed(MailError::Protocol(error));
+                        cx.notify();
+                    }
+                    (Ok(_), None) => {}
+                }
+            });
+        });
+        self.browser = Some(BrowserSignIn {
+            cancel,
+            _task: task,
+        });
+        self.login = LoginStatus::Connecting;
+        cx.notify();
+    }
+
     /// Abandons a sign-in in progress and forgets any error shown.
     pub fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
         self.pending = None;
+        if let Some(browser) = self.browser.take() {
+            browser.cancel.store(true, Ordering::Relaxed);
+        }
         self.login = LoginStatus::Idle;
         cx.notify();
+    }
+
+    /// Saves changes to an account's name, signature or servers, reconnecting when
+    /// the incoming server changed.
+    pub fn update_account(&mut self, account: Account, cx: &mut Context<Self>) {
+        let Some(existing) = self.accounts.iter_mut().find(|a| a.id == account.id) else {
+            return;
+        };
+        let previous = std::mem::replace(existing, account.clone());
+        self.persist(cx);
+        if previous.imap != account.imap {
+            // The password is filed under the server's name.
+            let (from, to) = (previous, account);
+            let refiled = cx.background_spawn(async move {
+                if from.imap.host != to.imap.host
+                    && let Err(error) = credentials::moved(&from, &to)
+                {
+                    eprintln!("could not move the saved password: {error}");
+                }
+                to
+            });
+            cx.spawn(async move |state, cx| {
+                let account = refiled.await;
+                let _ = state.update(cx, |state, cx| {
+                    let connection = Self::connect(account.clone(), Credentials::Stored, cx);
+                    if let Some(mailbox) = state.mailboxes.get_mut(&account.id) {
+                        mailbox.connection = connection;
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    pub fn clear_cache(&mut self) {
+        for mailbox in self.mailboxes.values() {
+            mailbox.connection.worker.send(Command::ClearCache);
+        }
     }
 
     /// Signs out: stops the worker and deletes the saved password.
@@ -292,6 +442,127 @@ impl MailState {
             }
         }
         cx.notify();
+    }
+
+    /// Every loaded message of the accounts in `scope`, whatever its folder, except
+    /// Spam and Trash. Newest first.
+    pub fn everything(&self, scope: AccountScope) -> Vec<Arc<Message>> {
+        let mut messages: Vec<_> = self
+            .mailboxes
+            .iter()
+            .filter(|(id, _)| scope.includes(**id))
+            .flat_map(|(_, mailbox)| {
+                let hidden: Vec<&str> = mailbox
+                    .folders
+                    .iter()
+                    .filter(|f| matches!(f.role, Some(Role::Junk | Role::Trash)))
+                    .map(|f| f.name.as_str())
+                    .collect();
+                mailbox
+                    .contents
+                    .iter()
+                    .filter(move |(name, _)| !hidden.contains(&&***name))
+                    .flat_map(|(_, messages)| messages)
+            })
+            .cloned()
+            .collect();
+        messages.sort_by_key(|m| std::cmp::Reverse((m.received, m.id.uid)));
+        messages
+    }
+
+    /// Fetches further back in the folders behind `view`.
+    pub fn load_older(&mut self, scope: AccountScope, view: &View) {
+        self.for_view(scope, view, Command::Older);
+    }
+
+    pub fn search_server(&mut self, scope: AccountScope, view: &View, words: &str) {
+        self.for_view(scope, view, |folder| Command::Search {
+            folder,
+            words: words.to_string(),
+        });
+    }
+
+    fn for_view(
+        &self,
+        scope: AccountScope,
+        view: &View,
+        command: impl Fn(Arc<str>) -> Command,
+    ) {
+        for (id, mailbox) in &self.mailboxes {
+            if scope.includes(*id)
+                && let Some(folder) = view.folder(*id, &mailbox.folders)
+            {
+                mailbox.connection.worker.send(command(folder));
+            }
+        }
+    }
+
+    /// The role of the folder holding the message.
+    pub fn role_of(&self, message: &Message) -> Option<Role> {
+        self.mailboxes
+            .get(&message.id.account)?
+            .folders
+            .iter()
+            .find(|f| f.name == *message.folder)
+            .and_then(|f| f.role)
+    }
+
+    /// Every folder of one account, to move a message into.
+    pub fn folders(&self, account: u32) -> Vec<Folder> {
+        self.mailboxes
+            .get(&account)
+            .map(|mailbox| mailbox.folders.clone())
+            .unwrap_or_default()
+    }
+
+    /// Takes a message off the screen and tells the worker what became of it.
+    fn take(
+        &mut self,
+        id: MessageId,
+        command: impl FnOnce(Arc<str>) -> Command,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(message) = self.message(id) else {
+            return;
+        };
+        if let Some(mailbox) = self.mailboxes.get_mut(&id.account) {
+            for messages in mailbox.contents.values_mut() {
+                messages.retain(|m| m.id != id);
+            }
+            mailbox
+                .connection
+                .worker
+                .send(command(message.folder.clone()));
+            cx.notify();
+        }
+    }
+
+    pub fn delete_forever(&mut self, id: MessageId, cx: &mut Context<Self>) {
+        self.take(id, |folder| Command::Delete { folder, uid: id.uid }, cx);
+    }
+
+    pub fn move_to_folder(&mut self, id: MessageId, destination: String, cx: &mut Context<Self>) {
+        self.take(
+            id,
+            |folder| Command::MoveTo {
+                folder,
+                uid: id.uid,
+                destination,
+            },
+            cx,
+        );
+    }
+
+    pub fn set_read(&mut self, id: MessageId, read: bool, cx: &mut Context<Self>) {
+        if self.message(id).is_some_and(|m| m.unread == read) {
+            self.mark(id, Mark::Read(read), cx);
+        }
+    }
+
+    pub fn set_starred(&mut self, id: MessageId, starred: bool, cx: &mut Context<Self>) {
+        if self.message(id).is_some_and(|m| m.flagged != starred) {
+            self.mark(id, Mark::Starred(starred), cx);
+        }
     }
 
     pub fn mark_read(&mut self, id: MessageId, cx: &mut Context<Self>) {

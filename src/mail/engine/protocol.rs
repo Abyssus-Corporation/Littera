@@ -21,6 +21,25 @@ pub enum Command {
     Refresh,
     /// The user is looking at this folder: sync it and keep it fresh.
     Open(Arc<str>),
+    /// Forget what was downloaded and fetch it again.
+    ClearCache,
+    /// Fetch further back in a folder.
+    Older(Arc<str>),
+    Search {
+        folder: Arc<str>,
+        words: String,
+    },
+    /// Remove for good.
+    Delete {
+        folder: Arc<str>,
+        uid: u32,
+    },
+    /// Move to a folder named by the server.
+    MoveTo {
+        folder: Arc<str>,
+        uid: u32,
+        destination: String,
+    },
     Mark {
         folder: Arc<str>,
         uid: u32,
@@ -31,6 +50,11 @@ pub enum Command {
         folder: Arc<str>,
         uid: u32,
         to: Role,
+    },
+    /// Store a copy of a message in the folder playing `to`, creating it if needed.
+    Append {
+        to: Role,
+        raw: Vec<u8>,
     },
     Stop,
 }

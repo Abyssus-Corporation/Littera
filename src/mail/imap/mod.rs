@@ -8,6 +8,7 @@ mod sync;
 pub use connection::{ImapSession, connect};
 pub use error::MailError;
 pub use folders::list as list_folders;
+pub use ::imap::types::Flag;
 pub use sync::{FolderSync, Mark};
 
 #[cfg(test)]

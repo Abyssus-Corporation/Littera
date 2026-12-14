@@ -1,5 +1,7 @@
 use gpui::{Global, Rgba, WindowAppearance, rgba};
 
+use crate::config::settings::ThemeChoice;
+
 /// App-wide design tokens. Registered as a GPUI global; read with `cx.global::<Theme>()`.
 ///
 /// Tokens are semantic, not tied to a component: any panel, list or dialog uses the same
@@ -22,11 +24,13 @@ pub struct Theme {
 impl Global for Theme {}
 
 impl Theme {
-    /// Picks the theme matching the system appearance.
-    pub fn for_appearance(appearance: WindowAppearance) -> Self {
-        match appearance {
-            WindowAppearance::Light | WindowAppearance::VibrantLight => Self::light(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
+    /// The chosen theme, or the one matching the system appearance.
+    pub fn resolve(choice: ThemeChoice, appearance: WindowAppearance) -> Self {
+        match (choice, appearance) {
+            (ThemeChoice::Light, _) => Self::light(),
+            (ThemeChoice::Dark, _) => Self::dark(),
+            (_, WindowAppearance::Light | WindowAppearance::VibrantLight) => Self::light(),
+            (_, WindowAppearance::Dark | WindowAppearance::VibrantDark) => Self::dark(),
         }
     }
 

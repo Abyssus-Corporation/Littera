@@ -11,7 +11,7 @@ use std::{
 
 use super::{Command, Credentials, Event, WorkerHandle, watcher};
 use crate::{
-    accounts::credentials,
+    accounts::{auth, credentials},
     mail::{
         imap::{self, FolderSync, ImapSession, MailError},
         models::{Account, Folder, Role},
@@ -138,11 +138,7 @@ impl Worker {
     /// Connects if needed, then brings the inbox and the folder on screen up to date.
     fn refresh(&mut self, password: &str) -> Result<(), MailError> {
         if self.session.is_none() {
-            self.session = Some(imap::connect(
-                &self.account.imap,
-                &self.account.email,
-                password,
-            )?);
+            self.session = Some(open(&self.account, password)?);
             self.list_folders()?;
         }
         self.sync(&INBOX.into())?;
@@ -172,8 +168,49 @@ impl Worker {
         Ok(name.into())
     }
 
+    /// Runs `action` on a folder with the session, then shows the result.
+    fn on_folder(
+        &mut self,
+        folder: &Arc<str>,
+        action: impl FnOnce(&mut FolderSync, &mut ImapSession) -> Result<(), MailError>,
+    ) -> Result<(), MailError> {
+        let mut session = self.session.take().ok_or_else(offline)?;
+        let result = action(self.folder(folder), &mut session);
+        self.session = Some(session);
+        result?;
+        self.show(folder);
+        Ok(())
+    }
+
     fn apply(&mut self, command: Command) -> Result<(), MailError> {
         match command {
+            Command::ClearCache => {
+                if let Some(cache) = &self.cache
+                    && let Err(error) = cache.clear()
+                {
+                    eprintln!("could not clear the mail cache: {error}");
+                }
+                self.synced.clear();
+                self.list_folders()?;
+                self.sync(&INBOX.into())?;
+            }
+            Command::Older(folder) => self.on_folder(&folder, |sync, session| {
+                sync.older();
+                sync.sync(session)
+            })?,
+            Command::Search { folder, words } => {
+                self.on_folder(&folder, |sync, session| sync.search(session, &words))?
+            }
+            Command::Delete { folder, uid } => {
+                self.on_folder(&folder, |sync, session| sync.delete(session, uid))?
+            }
+            Command::MoveTo {
+                folder,
+                uid,
+                destination,
+            } => self.on_folder(&folder, |sync, session| {
+                sync.move_to(session, uid, &destination)
+            })?,
             Command::Mark { folder, uid, mark } => {
                 let mut session = self.session.take().ok_or_else(offline)?;
                 let result = self.folder(&folder).mark(&mut session, uid, mark);
@@ -191,10 +228,35 @@ impl Worker {
                 result?;
                 self.show(&folder);
             }
+            Command::Append { to, raw } => {
+                let destination = self.destination(to)?;
+                let session = self.session.as_mut().ok_or_else(offline)?;
+                let flag = if to == Role::Drafts {
+                    imap::Flag::Draft
+                } else {
+                    imap::Flag::Seen
+                };
+                session
+                    .append(&destination, &raw)
+                    .flag(flag)
+                    .flag(imap::Flag::Seen)
+                    .finish()?;
+                let name: Arc<str> = destination.into();
+                if self.synced.contains_key(&name) {
+                    self.sync(&name)?;
+                }
+            }
             Command::Refresh | Command::Open(_) | Command::Stop => {}
         }
         Ok(())
     }
+}
+
+/// Connects with the stored password or token.
+fn open(account: &Account, stored: &str) -> Result<ImapSession, MailError> {
+    // Failing to renew a token is retried: it is usually the network.
+    let secret = auth::secret(account, stored).map_err(MailError::Connection)?;
+    imap::connect(&account.imap, &account.email, &secret)
 }
 
 fn offline() -> MailError {
@@ -247,7 +309,7 @@ fn run(
 
     // The first connection decides whether a sign-in worked, so it is not retried
     // for a new password.
-    match imap::connect(&worker.account.imap, &worker.account.email, &password) {
+    match open(&worker.account, &password) {
         Ok(session) => worker.session = Some(session),
         Err(error) => {
             let retry = !is_new && matches!(error, MailError::Connection(_));

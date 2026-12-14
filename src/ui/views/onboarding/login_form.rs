@@ -8,7 +8,9 @@ use gpui::{
 use super::field::field;
 use crate::{
     i18n::t,
-    mail::models::ImapSettings,
+    accounts::oauth,
+    config::oauth_apps,
+    mail::models::{AuthKind, ImapSettings},
     state::{LoginStatus, MailState, NewAccount},
     ui::{
         components::{
@@ -133,6 +135,7 @@ impl LoginForm {
                 name,
                 email,
                 password,
+                auth: AuthKind::Password,
                 imap: ImapSettings {
                     host: server,
                     port: port.parse().unwrap_or(ImapSettings::DEFAULT_PORT),
@@ -181,6 +184,24 @@ impl Render for LoginForm {
         let on_back: Handler =
             Rc::new(move |_, cx| view.update(cx, |_, cx| cx.emit(LoginDismissed)));
 
+        let apps = oauth_apps::load();
+        let providers = [
+            (AuthKind::Google, strings.sign_in_google),
+            (AuthKind::Microsoft, strings.sign_in_microsoft),
+        ]
+        .into_iter()
+        .filter(|(kind, _)| !connecting && oauth::configured(*kind, &apps))
+        .map(|(kind, label)| {
+            let state = self.state.clone();
+            Button::new(
+                label,
+                Rc::new(move |_: &mut Window, cx: &mut gpui::App| {
+                    state.update(cx, |state, cx| state.sign_in_with(kind, cx))
+                }),
+            )
+        })
+        .collect::<Vec<_>>();
+
         let card = panel(cx)
             .w(px(380.))
             .p(px(24.))
@@ -226,6 +247,7 @@ impl Render for LoginForm {
                         },
                     )),
             )
+            .children(providers)
             .child(field(strings.name, &self.name))
             .child(field(strings.email, &self.email))
             .child(field(strings.password, &self.password))

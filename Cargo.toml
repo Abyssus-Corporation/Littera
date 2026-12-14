@@ -1,6 +1,6 @@
 [package]
 name = "littera"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 license = "GPL-3.0-only"
 
@@ -36,6 +36,9 @@ unicode-segmentation = "1"
 ureq = "3"
 imap-proto = "0.16.7"
 sha2 = "0.11"
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "native-tls"] }
+getrandom = "0.3"
+sys-locale = "0.3"
 
 # Native window chrome (macOS only).
 [target.'cfg(target_os = "macos")'.dependencies]

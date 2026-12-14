@@ -3,11 +3,13 @@
 
 mod accounts;
 mod app;
+mod compose;
 mod config;
 mod html;
 mod i18n;
 mod mail;
 mod notifications;
+mod search;
 mod state;
 mod storage;
 mod ui;

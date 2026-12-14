@@ -81,10 +81,10 @@ impl RenderOnce for ReaderToolbar {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(IconButton::new(Icon::Reply))
-                    .child(IconButton::new(Icon::ReplyAll))
-                    .child(IconButton::new(Icon::Forward))
-                    .child(IconButton::new(Icon::Ellipsis))
+                    .child(IconButton::new(Icon::Reply).on_click(self.actions.on_reply))
+                    .child(IconButton::new(Icon::ReplyAll).on_click(self.actions.on_reply_all))
+                    .child(IconButton::new(Icon::Forward).on_click(self.actions.on_forward))
+                    .child(IconButton::new(Icon::Ellipsis).on_click(self.actions.on_more))
                     .child(IconButton::new(Icon::X).on_click(self.on_close)),
             )
     }

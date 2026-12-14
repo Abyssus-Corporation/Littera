@@ -1,3 +1,4 @@
+mod attachments;
 mod controls;
 mod html_body;
 mod html_cache;
@@ -17,12 +18,16 @@ use crate::{
         theme::{CONTENT_EDGE, Theme},
     },
 };
+use attachments::Attachments;
 use controls::zoom_pill;
 pub use controls::{MessageActions, ViewControls};
 use html_body::HtmlBody;
 pub use html_body::PointerHandler;
 pub use html_cache::{HtmlCache, HtmlImage, HtmlView};
 use toolbar::ReaderToolbar;
+
+/// Called with the position of the attachment the user clicked.
+pub type AttachmentHandler = std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 /// Right column: actions toolbar and the open message (or an empty state).
 #[derive(IntoElement)]
@@ -38,6 +43,7 @@ pub struct Reader {
     on_show_sidebar: Option<Handler>,
     /// Present while remote images are blocked.
     on_load_images: Option<Handler>,
+    on_attachment: Option<AttachmentHandler>,
 }
 
 impl Reader {
@@ -61,6 +67,7 @@ impl Reader {
             hovered_link: None,
             on_show_sidebar: None,
             on_load_images: None,
+            on_attachment: None,
         }
     }
 
@@ -83,6 +90,11 @@ impl Reader {
 
     pub fn on_load_images(mut self, handler: Option<Handler>) -> Self {
         self.on_load_images = handler;
+        self
+    }
+
+    pub fn on_attachment(mut self, handler: AttachmentHandler) -> Self {
+        self.on_attachment = Some(handler);
         self
     }
 
@@ -170,6 +182,11 @@ impl RenderOnce for Reader {
                                         .child((t().sent_to_me)(&message.sender_email)),
                                 ),
                         ),
+                )
+                .children(
+                    self.on_attachment
+                        .filter(|_| !message.attachments.is_empty())
+                        .map(|open| Attachments::new(message.attachments.clone(), open)),
                 )
                 .children(self.on_load_images.map(|load| {
                     div()

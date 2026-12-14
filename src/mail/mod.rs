@@ -8,4 +8,5 @@
 pub mod engine;
 mod imap;
 pub mod models;
-mod parser;
+pub mod parser;
+pub mod smtp;

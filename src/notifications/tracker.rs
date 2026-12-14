@@ -91,6 +91,13 @@ mod tests {
             received: 0,
             unread,
             flagged: false,
+            to: Vec::new(),
+            cc: Vec::new(),
+            reply_to: Vec::new(),
+            message_id: None,
+            references: Vec::new(),
+            attachments: Vec::new(),
+            unsubscribe: None,
         })
     }
 
@@ -104,6 +111,9 @@ mod tests {
                 host: "imap.example.test".into(),
                 port: 993,
             },
+            smtp: None,
+            auth: Default::default(),
+            signature: String::new(),
         };
         let mut tracker = Tracker::default();
         let mut uids = |inbox: &[Arc<Message>]| -> Vec<u32> {

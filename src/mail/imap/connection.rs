@@ -8,7 +8,7 @@ use imap::extensions::idle::SetReadTimeout;
 use native_tls::{TlsConnector, TlsStream};
 
 use super::MailError;
-use crate::mail::models::ImapSettings;
+use crate::{accounts::auth::Secret, mail::models::ImapSettings};
 
 pub type ImapSession = imap::Session<Tls>;
 
@@ -49,7 +49,7 @@ const IO_TIMEOUT: Duration = Duration::from_secs(60);
 pub fn connect(
     settings: &ImapSettings,
     user: &str,
-    password: &str,
+    secret: &Secret,
 ) -> Result<ImapSession, MailError> {
     let connection = |error: std::io::Error| MailError::Connection(error.to_string());
 
@@ -79,7 +79,32 @@ pub fn connect(
 
     let mut client = imap::Client::new(Tls(tls));
     client.read_greeting()?;
-    login(client, user, password)
+    match secret {
+        Secret::Password(password) => login(client, user, password),
+        Secret::Token(token) => {
+            let proof = XOauth2(format!("user={user}\x01auth=Bearer {token}\x01\x01"));
+            client
+                .authenticate("XOAUTH2", &proof)
+                .map_err(|(error, _)| refused(error))
+        }
+    }
+}
+
+struct XOauth2(String);
+
+impl imap::Authenticator for XOauth2 {
+    type Response = String;
+
+    fn process(&self, _: &[u8]) -> Self::Response {
+        self.0.clone()
+    }
+}
+
+fn refused(error: imap::Error) -> MailError {
+    match error {
+        imap::Error::No(_) | imap::Error::Bad(_) => MailError::Rejected,
+        other => other.into(),
+    }
 }
 
 pub(super) fn login<T: Read + Write>(
@@ -89,8 +114,5 @@ pub(super) fn login<T: Read + Write>(
 ) -> Result<imap::Session<T>, MailError> {
     client
         .login(user, password)
-        .map_err(|(error, _)| match error {
-            imap::Error::No(_) | imap::Error::Bad(_) => MailError::Rejected,
-            other => other.into(),
-        })
+        .map_err(|(error, _)| refused(error))
 }

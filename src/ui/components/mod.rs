@@ -6,7 +6,6 @@ pub mod menu;
 pub mod panel;
 pub mod panel_header;
 pub mod reveal;
-pub mod search_field;
 pub mod sidebar;
 pub mod text_input;
 pub mod toggle;

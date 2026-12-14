@@ -1,6 +1,7 @@
-//! Single-line text field, adapted from GPUI's `input` example.
+//! Text field, single or multi-line, adapted from GPUI's `input` example.
 //! `editing` holds the text behaviour, `element` the drawing.
 
+mod area;
 mod editing;
 mod element;
 
@@ -8,17 +9,18 @@ use std::ops::Range;
 
 use gpui::{
     App, Bounds, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, KeyBinding,
-    MouseButton, Pixels, ShapedLine, SharedString, Window, actions, div, prelude::*, px,
+    MouseButton, Pixels, ScrollEvent, ShapedLine, SharedString, Window, actions, div, prelude::*, px,
 };
 
 use crate::ui::theme::{ROW_RADIUS, Theme};
+use area::{AreaElement, AreaLayout};
 use element::TextElement;
 
 actions!(
     text_input,
     [
         Backspace, Delete, Left, Right, SelectLeft, SelectRight, SelectAll, Home, End, Paste, Cut,
-        Copy, Submit, FocusNext, FocusPrevious,
+        Copy, Submit, FocusNext, FocusPrevious, Up, Down, SelectUp, SelectDown, Undo, Redo,
     ]
 );
 
@@ -44,6 +46,13 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-left", SelectLeft, context),
         KeyBinding::new("shift-right", SelectRight, context),
         KeyBinding::new("home", Home, context),
+        KeyBinding::new("up", Up, context),
+        KeyBinding::new("down", Down, context),
+        KeyBinding::new("shift-up", SelectUp, context),
+        KeyBinding::new("shift-down", SelectDown, context),
+        KeyBinding::new("shift-enter", Submit, context),
+        KeyBinding::new(shortcut!("z"), Undo, context),
+        KeyBinding::new(shortcut!("shift-z"), Redo, context),
         KeyBinding::new("end", End, context),
         KeyBinding::new("enter", Submit, context),
         KeyBinding::new("tab", FocusNext, context),
@@ -76,6 +85,13 @@ pub struct TextInput {
     last_bounds: Option<Bounds<Pixels>>,
     scroll: Pixels,
     is_selecting: bool,
+    multiline: bool,
+    area: AreaLayout,
+    scroll_y: Pixels,
+    follow_caret: bool,
+    /// Earlier texts and caret positions, and those undone.
+    undo: Vec<(SharedString, Range<usize>)>,
+    redo: Vec<(SharedString, Range<usize>)>,
 }
 
 impl EventEmitter<TextInputEvent> for TextInput {}
@@ -94,6 +110,12 @@ impl TextInput {
             last_bounds: None,
             scroll: px(0.),
             is_selecting: false,
+            multiline: false,
+            area: AreaLayout::default(),
+            scroll_y: px(0.),
+            follow_caret: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
         }
     }
 
@@ -102,8 +124,21 @@ impl TextInput {
         self
     }
 
+    /// Several lines, filling the parent; Enter starts a new one.
+    pub fn multiline(mut self) -> Self {
+        self.multiline = true;
+        self
+    }
+
     pub fn text(&self) -> &str {
         &self.content
+    }
+
+    /// Puts the caret before everything, as when answering above quoted text.
+    pub fn move_to_start(&mut self, cx: &mut Context<Self>) {
+        self.selected_range = 0..0;
+        self.follow_caret = true;
+        cx.notify();
     }
 
     /// Replaces the text without emitting `Changed`.
@@ -112,6 +147,9 @@ impl TextInput {
         self.selected_range = self.content.len()..self.content.len();
         self.selection_reversed = false;
         self.marked_range = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.scroll_y = px(0.);
         cx.notify();
     }
 }
@@ -125,6 +163,7 @@ impl Focusable for TextInput {
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<Theme>();
+        let theme_hover = theme.hover;
         let border = if self.focus_handle.is_focused(window) {
             theme.accent
         } else {
@@ -147,23 +186,46 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
-            .on_action(cx.listener(|_, _: &Submit, _, cx| cx.emit(TextInputEvent::Submit)))
+            .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::up))
+            .on_action(cx.listener(Self::down))
+            .on_action(cx.listener(Self::select_up))
+            .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
             .on_action(|_: &FocusNext, window, cx| window.focus_next(cx))
             .on_action(|_: &FocusPrevious, window, cx| window.focus_prev(cx))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .flex()
-            .items_center()
-            .h(px(32.))
-            .px(px(10.))
-            .rounded(px(ROW_RADIUS))
-            .border_1()
-            .border_color(border)
-            .bg(theme.hover)
             .text_size(px(13.))
-            .line_height(px(18.))
-            .child(TextElement::new(cx.entity()))
+            .map(|field| {
+                if self.multiline {
+                    field
+                        .size_full()
+                        .line_height(px(20.))
+                        .on_scroll(cx.listener(
+                            |this, event: &ScrollEvent, window, cx| {
+                                let delta = event.delta.pixel_delta(window.line_height());
+                                this.scroll_y -= delta.y;
+                                cx.notify();
+                            },
+                        ))
+                        .child(AreaElement::new(cx.entity()))
+                } else {
+                    field
+                        .flex()
+                        .items_center()
+                        .h(px(32.))
+                        .px(px(10.))
+                        .rounded(px(ROW_RADIUS))
+                        .border_1()
+                        .border_color(border)
+                        .bg(theme_hover)
+                        .line_height(px(18.))
+                        .child(TextElement::new(cx.entity()))
+                }
+            })
     }
 }

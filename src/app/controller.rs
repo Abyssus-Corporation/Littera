@@ -10,7 +10,7 @@ use gpui::{
 use super::{platform, window};
 use crate::{
     config::{autostart, instance},
-    i18n::t,
+    i18n::{self, t},
     mail::models::MessageId,
     notifications,
     state::{MailState, NewMail, Preferences},
@@ -116,11 +116,13 @@ fn open_window(cx: &mut App) {
     cx.global_mut::<Controller>().opening = true;
     let mail = cx.global::<Controller>().mail.clone();
     let opened = cx.open_window(window::main_window_options(cx), |window, cx| {
-        cx.set_global(Theme::for_appearance(window.appearance()));
+        let choice = Preferences::get(cx).theme;
+        cx.set_global(Theme::resolve(choice, window.appearance()));
         // Follow the system light/dark setting while the app is running.
         window
             .observe_window_appearance(|window, cx| {
-                cx.set_global(Theme::for_appearance(window.appearance()));
+                let choice = Preferences::get(cx).theme;
+                cx.set_global(Theme::resolve(choice, window.appearance()));
                 window.refresh();
             })
             .detach();
@@ -157,6 +159,9 @@ pub fn quit(cx: &mut App) {
 
 fn preferences_changed(cx: &mut App) {
     let now = Preferences::get(cx);
+    i18n::set_language(now.language);
+    cx.set_global(Theme::resolve(now.theme, cx.window_appearance()));
+    cx.refresh_windows();
     let controller = cx.global_mut::<Controller>();
     let (notified, ran) = (controller.notifications, controller.background);
     (controller.notifications, controller.background) = (now.notifications, now.background);

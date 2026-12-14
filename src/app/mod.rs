@@ -7,6 +7,7 @@ use gpui::{ActivationPolicy, App};
 use gpui_platform::application;
 
 use crate::{
+    i18n,
     config::{autostart::BACKGROUND_FLAG, settings},
     state::{Preferences, Updater},
     ui::{actions::{Quit, QuitCompletely}, icons::Assets, theme::Theme},
@@ -23,8 +24,10 @@ pub fn run() {
 
     application.run(move |cx: &mut App| {
         cx.set_app_identity("com.abyssus.littera", "Littera");
-        cx.set_global(Theme::for_appearance(cx.window_appearance()));
-        cx.set_global(Preferences(settings::load()));
+        let settings = settings::load();
+        i18n::set_language(settings.language);
+        cx.set_global(Theme::resolve(settings.theme, cx.window_appearance()));
+        cx.set_global(Preferences(settings));
         keybindings::register(cx);
         cx.on_action(|_: &Quit, cx| controller::quit(cx));
         cx.on_action(|_: &QuitCompletely, cx| cx.quit());

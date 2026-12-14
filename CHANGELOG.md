@@ -6,8 +6,16 @@ All notable changes to Littera are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-13
+
 ### Added
 
+- Writing, replying and forwarding over SMTP, with attachments, signatures, undo send,
+  drafts and address suggestions.
+- Search with operators, filters, selecting several messages, a context menu, unsubscribe
+  and keyboard shortcuts.
+- A full settings screen, themes, and Portuguese.
+- Sign-in with Google and Microsoft, once client IDs are configured.
 - Built-in updater on macOS and Windows: checks GitHub releases, verifies the download and
   offers to restart.
 

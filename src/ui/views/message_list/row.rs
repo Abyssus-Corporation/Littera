@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use gpui::{App, FontWeight, RenderOnce, Window, div, prelude::*, px, svg};
+use gpui::{App, FontWeight, MouseButton, RenderOnce, Window, div, prelude::*, px, svg};
 
-use super::SelectHandler;
+use super::{MenuHandler, SelectHandler};
 
 use crate::{
     i18n::t,
@@ -21,14 +21,21 @@ pub struct MessageRow {
     message: Arc<Message>,
     selected: bool,
     on_select: SelectHandler,
+    on_menu: MenuHandler,
 }
 
 impl MessageRow {
-    pub fn new(message: Arc<Message>, selected: bool, on_select: SelectHandler) -> Self {
+    pub fn new(
+        message: Arc<Message>,
+        selected: bool,
+        on_select: SelectHandler,
+        on_menu: MenuHandler,
+    ) -> Self {
         Self {
             message,
             selected,
             on_select,
+            on_menu,
         }
     }
 }
@@ -43,6 +50,7 @@ impl RenderOnce for MessageRow {
             theme.accent,
         );
         let on_select = self.on_select;
+        let on_menu = self.on_menu;
         let message = self.message;
         let (id, unread, flagged) = (message.id, message.unread, message.flagged);
         let sender_name = message.sender_name.clone();
@@ -60,7 +68,10 @@ impl RenderOnce for MessageRow {
                 "message-row",
                 (u64::from(id.account) << 32 | u64::from(id.uid)) ^ (u64::from(id.folder) << 16),
             ))
-            .on_click(move |_, window, cx| on_select(id, window, cx))
+            .on_click(move |event, window, cx| on_select(id, event.modifiers(), window, cx))
+            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                on_menu(id, event.position, window, cx)
+            })
             .flex()
             .gap(px(10.))
             .px(px(10.))

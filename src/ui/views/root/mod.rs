@@ -1,27 +1,42 @@
+mod composing;
+mod organizing;
+
 use std::{collections::HashSet, rc::Rc};
 
-use gpui::{AppContext, Context, Entity, FocusHandle, Focusable, Window, div, prelude::*};
+use gpui::{
+    AppContext, Context, Entity, FocusHandle, Focusable, Subscription, Window, div, prelude::*,
+};
 
 use crate::{
     config::settings::Settings,
     i18n::t,
     mail::models::{AccountScope, MessageId, Role},
     state::{InboxStatus, MailState, Preferences, SignedIn, View},
+    compose::Kind,
     ui::{
         actions::{
-            CloseReader, CopySelection, ROOT_CONTEXT, ToggleExpanded, ToggleSidebar, ZoomIn,
+            ArchiveMessage, CloseReader, CopySelection, FocusSearch, Forward, MAIL_CONTEXT,
+            NewMessage, ROOT_CONTEXT, Reply, ReplyAll, SelectNext, SelectPrevious, ToggleStarred,
+            ToggleUnread, TrashMessage, ToggleExpanded, ToggleSidebar, ZoomIn,
             ZoomOut, ZoomReset,
         },
-        components::{reveal::Reveal, sidebar::Sidebar},
+        components::{
+            reveal::Reveal,
+            sidebar::Sidebar,
+            text_input::{TextInput, TextInputEvent},
+        },
         format::mail_error,
         handler::Handler,
         theme::Theme,
         views::{
-            Inbox, MailboxSidebar, MessageList, OpenHandler, Reader, SettingsPanel,
+            composer::Composer,
+            Inbox, MailboxSidebar, MessageList, OpenHandler, Reader, SettingsEvent, SettingsView,
             account_switcher::{AccountMenu, AccountPopover, AccountTrigger, PickHandler},
-            message_list::SelectHandler,
+            message_list::Filter,
             onboarding::{LoginDismissed, LoginForm},
-            reader::{HtmlCache, MessageActions, PointerHandler, ViewControls},
+            reader::{
+                AttachmentHandler, HtmlCache, MessageActions, PointerHandler, ViewControls,
+            },
         },
     },
 };
@@ -51,7 +66,14 @@ pub struct RootView {
     html_cache: HtmlCache,
     /// Messages whose remote images the user asked for, until the app closes.
     images_allowed: HashSet<MessageId>,
-    settings_open: bool,
+    settings: Option<(Entity<SettingsView>, Subscription)>,
+    composer: Option<(Entity<Composer>, Subscription)>,
+    search: Entity<TextInput>,
+    filter: Filter,
+    /// Messages picked for an action on several at once.
+    checked: HashSet<MessageId>,
+    /// Message whose context menu is open, and where.
+    menu: Option<organizing::Menu>,
     /// The open message covers the list too.
     expanded: bool,
 }
@@ -77,9 +99,22 @@ impl RootView {
             login.update(cx, |login, cx| login.reset(window, cx));
         }
 
+        let search = cx.new(|cx| TextInput::new(t().search, 0, cx));
+        cx.subscribe(&search, |this, _, event, cx| {
+            if matches!(event, TextInputEvent::Changed) {
+                this.checked.clear();
+                cx.notify();
+            }
+        })
+        .detach();
+
         Self {
             state,
             login,
+            search,
+            filter: Filter::All,
+            checked: HashSet::new(),
+            menu: None,
             adding_account: false,
             scope: AccountScope::All,
             view: View::Role(Role::Inbox),
@@ -94,7 +129,8 @@ impl RootView {
             focus_handle,
             html_cache: HtmlCache::default(),
             images_allowed: HashSet::new(),
-            settings_open: false,
+            settings: None,
+            composer: None,
             expanded: false,
         }
     }
@@ -104,21 +140,54 @@ impl RootView {
         if self.state.read(cx).message(id).is_none() {
             return;
         }
-        self.settings_open = false;
+        self.settings = None;
         self.switch_scope(AccountScope::Account(id.account), cx);
         self.open_view(View::Role(Role::Inbox), cx);
         self.open_message(id, cx);
     }
 
-    fn set_settings_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.settings_open = open;
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let settings = cx.new(|cx| SettingsView::new(state, cx));
+        let subscription = cx.subscribe_in(&settings, window, Self::on_settings);
+        self.settings = Some((settings, subscription));
         self.account_menu_open = false;
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        // A field inside may have had the focus.
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn on_settings(
+        &mut self,
+        _: &Entity<SettingsView>,
+        event: &SettingsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SettingsEvent::Close => self.close_settings(window, cx),
+            SettingsEvent::AddAccount => {
+                self.close_settings(window, cx);
+                self.add_account(window, cx);
+            }
+            SettingsEvent::RemoveAccount(id) => {
+                self.close_settings(window, cx);
+                self.sign_out(*id, window, cx);
+            }
+        }
+    }
+
     fn open_view(&mut self, view: View, cx: &mut Context<Self>) {
+        self.search.update(cx, |search, cx| search.set_text("", cx));
         if self.view != view {
             self.view = view;
+            self.checked.clear();
             self.close_reader(cx);
         }
         let (scope, view) = (self.scope, self.view.clone());
@@ -220,6 +289,7 @@ impl RootView {
     fn switch_scope(&mut self, scope: AccountScope, cx: &mut Context<Self>) {
         if self.scope != scope {
             self.scope = scope;
+            self.checked.clear();
             // The open message and a folder may not belong to the new context.
             self.close_reader(cx);
             if matches!(self.view, View::Custom { .. }) {
@@ -233,10 +303,22 @@ impl RootView {
 
     /// Escape closes whatever is on top.
     fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.adding_account {
+        // Escape from the search field clears it and returns to the list.
+        if self.search.read(cx).focus_handle(cx).is_focused(window) {
+            self.search.update(cx, |search, cx| search.set_text("", cx));
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        } else if self.menu.take().is_some() {
+            cx.notify();
+        } else if !self.checked.is_empty() {
+            self.checked.clear();
+            cx.notify();
+        } else if let Some((composer, _)) = &self.composer {
+            composer.clone().update(cx, |composer, cx| composer.close(cx));
+        } else if self.adding_account {
             self.leave_login(window, cx);
-        } else if self.settings_open {
-            self.set_settings_open(false, cx);
+        } else if self.settings.is_some() {
+            self.close_settings(window, cx);
         } else if self.account_menu_open {
             self.close_account_menu(cx);
         } else {
@@ -262,7 +344,11 @@ impl Render for RootView {
             .bg(background)
             .text_color(foreground)
             .track_focus(&self.focus_handle)
-            .key_context(ROOT_CONTEXT)
+            .key_context(if self.focus_handle.is_focused(window) {
+                format!("{ROOT_CONTEXT} {MAIL_CONTEXT}")
+            } else {
+                ROOT_CONTEXT.to_string()
+            }.as_str())
             .on_action(cx.listener(|this, _: &CloseReader, window, cx| this.dismiss(window, cx)));
 
         let accounts = self.state.read(cx).accounts().to_vec();
@@ -278,10 +364,6 @@ impl Render for RootView {
         let on_close: Handler = {
             let view = view.clone();
             Rc::new(move |_, cx| view.update(cx, |this, cx| this.close_reader(cx)))
-        };
-        let on_select: SelectHandler = {
-            let view = view.clone();
-            Rc::new(move |id, _, cx| view.update(cx, |this, cx| this.open_message(id, cx)))
         };
         let on_toggle_menu: Handler = {
             let view = view.clone();
@@ -321,7 +403,7 @@ impl Render for RootView {
         };
 
         let state = self.state.read(cx);
-        let messages = state.messages(self.scope, &self.view);
+        let messages = self.listed(cx);
         let notice = match state.status(self.scope, &self.view) {
             InboxStatus::Syncing => Some(t().syncing),
             InboxStatus::Failed(error) => Some(mail_error(&error)),
@@ -347,7 +429,25 @@ impl Render for RootView {
             let view = view.clone();
             Rc::new(move |_, cx| view.update(cx, |this, cx| this.move_open_message(role, cx)))
         };
+        let answer = |kind: Kind| -> Handler {
+            let view = view.clone();
+            Rc::new(move |window, cx| view.update(cx, |this, cx| this.answer(kind, window, cx)))
+        };
         let actions = MessageActions {
+            on_reply: answer(Kind::Reply),
+            on_more: {
+                let view = view.clone();
+                Rc::new(move |window, cx| {
+                    view.update(cx, |this, cx| {
+                        if let Some(id) = this.reader_message {
+                            let at = window.mouse_position();
+                            this.open_menu(id, at, cx);
+                        }
+                    })
+                })
+            },
+            on_reply_all: answer(Kind::ReplyAll),
+            on_forward: answer(Kind::Forward),
             starred: reader_message.as_ref().is_some_and(|m| m.flagged),
             on_archive: message_action(Role::Archive),
             on_trash: message_action(Role::Trash),
@@ -398,13 +498,25 @@ impl Render for RootView {
             (viewport - spacing - Sidebar::WIDTH - MessageList::MIN_WIDTH).max(320.0)
         };
 
-        let list =
-            MessageList::new(title, messages, self.selected, on_select, on_refresh).notice(notice);
-        let list = if self.sidebar_open {
-            list
-        } else {
-            list.on_show_sidebar(on_toggle_sidebar.clone())
+        let on_attachment: AttachmentHandler = {
+            let view = cx.entity();
+            Rc::new(move |index, _, cx| {
+                view.update(cx, |this, cx| this.open_attachment(index, cx))
+            })
         };
+        let toast = self.outbox_toast(cx);
+        let message_menu = self.message_menu(cx);
+        let composer = self.composer.as_ref().map(|(composer, _)| composer.clone());
+
+        let props = self.list_props(
+            title,
+            messages,
+            notice,
+            (!self.sidebar_open).then(|| on_toggle_sidebar.clone()),
+            on_refresh,
+            cx,
+        );
+        let list = MessageList::new(props);
 
         let remote = reader_message.as_ref().filter(|message| {
             message
@@ -412,7 +524,9 @@ impl Render for RootView {
                 .as_deref()
                 .is_some_and(|html| html.contains("https://"))
         });
-        let load_images = remote.is_some_and(|m| self.images_allowed.contains(&m.id));
+        let always_images = Preferences::get(cx).load_images;
+        let load_images =
+            remote.is_some_and(|m| always_images || self.images_allowed.contains(&m.id));
         let on_load_images: Option<Handler> = remote.filter(|_| !load_images).map(|message| {
             let (view, id) = (cx.entity(), message.id);
             Rc::new(move |_: &mut Window, cx: &mut gpui::App| {
@@ -438,14 +552,9 @@ impl Render for RootView {
 
         let on_open_settings: Handler = {
             let view = cx.entity();
-            Rc::new(move |_, cx| view.update(cx, |this, cx| this.set_settings_open(true, cx)))
+            Rc::new(move |window, cx| view.update(cx, |this, cx| this.open_settings(window, cx)))
         };
-        let settings_panel = self.settings_open.then(|| {
-            let view = cx.entity();
-            SettingsPanel::new(Rc::new(move |_, cx| {
-                view.update(cx, |this, cx| this.set_settings_open(false, cx))
-            }))
-        });
+        let settings = self.settings.as_ref().map(|(settings, _)| settings.clone());
         let account_menu = self.account_menu_open.then(|| {
             AccountPopover::new(
                 AccountMenu::new(
@@ -480,6 +589,28 @@ impl Render for RootView {
                 this.change_zoom(|settings| settings.zoom = 1.0, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &ArchiveMessage, _, cx| this.archive(None, cx)))
+            .on_action(cx.listener(|this, _: &TrashMessage, _, cx| this.trash(None, cx)))
+            .on_action(cx.listener(|this, _: &ToggleUnread, _, cx| this.toggle_unread(cx)))
+            .on_action(cx.listener(|this, _: &ToggleStarred, _, cx| this.toggle_starred(cx)))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                let search = this.search.read(cx).focus_handle(cx);
+                window.focus(&search, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &NewMessage, window, cx| this.new_message(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &Reply, window, cx| this.answer(Kind::Reply, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ReplyAll, window, cx| {
+                this.answer(Kind::ReplyAll, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Forward, window, cx| {
+                this.answer(Kind::Forward, window, cx)
+            }))
             .child(
                 Reveal::new(
                     "sidebar",
@@ -513,6 +644,7 @@ impl Render for RootView {
                         (expanded && !self.sidebar_open).then(|| on_toggle_sidebar.clone()),
                     )
                     .html(html)
+                    .on_attachment(on_attachment)
                     .on_load_images(on_load_images),
                     self.reader_open,
                     self.reader_epoch,
@@ -521,6 +653,9 @@ impl Render for RootView {
                 .expanded(expanded),
             )
             .children(account_menu)
-            .children(settings_panel)
+            .children(settings)
+            .children(message_menu)
+            .children(composer)
+            .children(toast)
     }
 }

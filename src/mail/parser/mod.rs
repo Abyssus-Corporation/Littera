@@ -1,3 +1,3 @@
 mod mime;
 
-pub use mime::parse;
+pub use mime::{attachment, parse};

@@ -5,6 +5,13 @@
 //! translated.
 
 mod en;
+mod pt_br;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::config::settings::Language;
+
+static PORTUGUESE: AtomicBool = AtomicBool::new(false);
 
 pub struct Strings {
     pub inbox: &'static str,
@@ -25,6 +32,95 @@ pub struct Strings {
     pub background_hint: &'static str,
     pub background_needs_bundle: &'static str,
     pub quit: &'static str,
+    pub sign_in_google: &'static str,
+    pub sign_in_microsoft: &'static str,
+    pub oauth_setup: &'static str,
+    pub oauth_setup_hint: &'static str,
+    pub google_client_id: &'static str,
+    pub google_client_secret: &'static str,
+    pub microsoft_client_id: &'static str,
+    pub section_general: &'static str,
+    pub section_accounts: &'static str,
+    pub section_writing: &'static str,
+    pub section_reading: &'static str,
+    pub section_shortcuts: &'static str,
+    pub section_storage: &'static str,
+    pub section_about: &'static str,
+    pub theme: &'static str,
+    pub theme_hint: &'static str,
+    pub theme_system: &'static str,
+    pub theme_light: &'static str,
+    pub theme_dark: &'static str,
+    pub language: &'static str,
+    pub language_hint: &'static str,
+    pub always_images: &'static str,
+    pub always_images_hint: &'static str,
+    pub zoom: &'static str,
+    pub zoom_hint: &'static str,
+    pub undo_send: &'static str,
+    pub undo_send_hint: &'static str,
+    pub signature: &'static str,
+    pub smtp_server: &'static str,
+    pub save: &'static str,
+    pub saved: &'static str,
+    pub remove_account: &'static str,
+    pub remove_account_confirm: &'static str,
+    pub cache: &'static str,
+    pub cache_hint: &'static str,
+    pub clear_cache: &'static str,
+    pub shortcut_new: &'static str,
+    pub shortcut_send: &'static str,
+    pub shortcut_move: &'static str,
+    pub shortcut_search: &'static str,
+    pub shortcut_close: &'static str,
+    pub shortcut_sidebar: &'static str,
+    pub shortcut_expand: &'static str,
+    pub shortcut_zoom: &'static str,
+    pub shortcut_select: &'static str,
+    pub source_code: &'static str,
+    pub license_line: &'static str,
+    pub filter_all: &'static str,
+    pub filter_unread: &'static str,
+    pub filter_attachments: &'static str,
+    pub load_older: &'static str,
+    pub search_server: &'static str,
+    pub reply: &'static str,
+    pub reply_all: &'static str,
+    pub forward: &'static str,
+    pub mark_read: &'static str,
+    pub mark_unread: &'static str,
+    pub star: &'static str,
+    pub unstar: &'static str,
+    pub archive_action: &'static str,
+    pub trash_action: &'static str,
+    pub delete_forever: &'static str,
+    pub confirm_delete: &'static str,
+    pub mark_spam: &'static str,
+    pub not_spam: &'static str,
+    pub move_to: &'static str,
+    pub unsubscribe: &'static str,
+    pub search_results: &'static str,
+    pub selected_count: fn(usize) -> String,
+    pub new_message: &'static str,
+    pub message_placeholder: &'static str,
+    pub from: &'static str,
+    pub to: &'static str,
+    pub subject: &'static str,
+    pub send: &'static str,
+    pub sending: &'static str,
+    pub sent_notice: &'static str,
+    pub undo: &'static str,
+    pub edit: &'static str,
+    pub send_failed: &'static str,
+    pub no_recipient: &'static str,
+    pub bad_address: &'static str,
+    pub attachments_too_large: &'static str,
+    pub quote_forwarded: &'static str,
+    pub quote_from: &'static str,
+    pub quote_date: &'static str,
+    pub quote_subject: &'static str,
+    pub quote_to: &'static str,
+    pub quote_wrote: fn(&str, &str) -> String,
     pub auto_update: &'static str,
     pub check_updates: &'static str,
     pub restart: &'static str,
@@ -34,8 +130,6 @@ pub struct Strings {
     pub downloading: fn(&str) -> String,
     pub update_ready: fn(&str) -> String,
     pub update_available: fn(&str) -> String,
-    pub version: fn(&str) -> String,
-    pub done: &'static str,
     pub folders: &'static str,
     pub search: &'static str,
     pub loading: &'static str,
@@ -85,7 +179,23 @@ pub struct Strings {
     pub day_month: fn(u32, &str) -> String,
 }
 
-/// Strings of the active language. Only English for now.
+/// Switches language; `System` follows the operating system's.
+pub fn set_language(language: Language) {
+    let portuguese = match language {
+        Language::English => false,
+        Language::Portuguese => true,
+        Language::System => {
+            sys_locale::get_locale().is_some_and(|locale| locale.starts_with("pt"))
+        }
+    };
+    PORTUGUESE.store(portuguese, Ordering::Relaxed);
+}
+
+/// Strings of the active language.
 pub fn t() -> &'static Strings {
-    &en::STRINGS
+    if PORTUGUESE.load(Ordering::Relaxed) {
+        &pt_br::STRINGS
+    } else {
+        &en::STRINGS
+    }
 }

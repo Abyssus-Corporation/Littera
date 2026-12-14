@@ -8,14 +8,22 @@ use crate::ui::{
 /// Text button: `primary` is filled with the accent, otherwise it is quiet.
 #[derive(IntoElement)]
 pub struct Button {
+    id: Option<SharedString>,
     label: SharedString,
     primary: bool,
     on_click: Handler,
 }
 
 impl Button {
+    /// Needed when two buttons on screen share a label.
+    pub fn id(mut self, id: &'static str) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
     pub fn new(label: impl Into<SharedString>, on_click: Handler) -> Self {
         Self {
+            id: None,
             label: label.into(),
             primary: false,
             on_click,
@@ -41,7 +49,7 @@ impl RenderOnce for Button {
         let (on_click, primary) = (self.on_click, self.primary);
 
         div()
-            .id(self.label.clone())
+            .id(self.id.unwrap_or_else(|| self.label.clone()))
             .on_click(move |_, window, cx| on_click(window, cx))
             .flex()
             .items_center()
