@@ -7,7 +7,7 @@ mod widgets;
 use std::rc::Rc;
 
 use gpui::{
-    AppContext, Context, Entity, EventEmitter, FontWeight, SharedString, Window, div,
+    AppContext, Context, Entity, EventEmitter, FontWeight, Window, div,
     prelude::*, px, svg,
 };
 
@@ -15,7 +15,7 @@ use crate::{
     state::{MailState, Preferences},
     storage::cache,
     ui::{
-        components::{icon_button::IconButton, menu::menu_surface},
+        components::{icon_button::IconButton, panel::panel},
         icons::Icon,
         theme::{ROW_RADIUS, Theme},
     },
@@ -106,42 +106,52 @@ impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let strings = crate::i18n::t();
         let theme = cx.global::<Theme>();
-        let (muted, border, hover, selection) = (
+        let (muted, foreground, border, hover, selection, background) = (
             theme.muted_foreground,
+            theme.foreground,
             theme.border,
             theme.hover,
             theme.selection,
+            theme.background,
         );
         let sections = [
-            (Section::General, Icon::Settings, strings.section_general),
-            (Section::Accounts, Icon::User, strings.section_accounts),
-            (Section::Writing, Icon::SquarePen, strings.section_writing),
-            (Section::Reading, Icon::BookOpen, strings.section_reading),
-            (Section::Notifications, Icon::Bell, strings.notifications),
-            (Section::Shortcuts, Icon::Keyboard, strings.section_shortcuts),
-            (Section::Storage, Icon::Database, strings.section_storage),
-            (Section::About, Icon::Info, strings.section_about),
+            (Section::General, Icon::Settings, strings.section_general, strings.blurb_general),
+            (Section::Accounts, Icon::User, strings.section_accounts, strings.blurb_accounts),
+            (Section::Writing, Icon::SquarePen, strings.section_writing, strings.blurb_writing),
+            (Section::Reading, Icon::BookOpen, strings.section_reading, strings.blurb_reading),
+            (Section::Notifications, Icon::Bell, strings.notifications, strings.blurb_notifications),
+            (Section::Shortcuts, Icon::Keyboard, strings.section_shortcuts, strings.blurb_shortcuts),
+            (Section::Storage, Icon::Database, strings.section_storage, strings.blurb_storage),
+            (Section::About, Icon::Info, strings.section_about, strings.blurb_about),
         ];
-        let title: SharedString = sections
+        let (title, blurb) = sections
             .iter()
             .find(|(section, ..)| *section == self.section)
-            .map_or("", |(.., label)| label)
-            .into();
-        let navigation = sections.map(|(section, icon, label)| {
+            .map_or(("", ""), |(.., label, blurb)| (*label, *blurb));
+        let navigation = sections.map(|(section, icon, label, _)| {
             let active = section == self.section;
             div()
                 .id(label)
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap_2()
+                .h(px(32.))
                 .px_2()
-                .py_1()
                 .rounded(px(ROW_RADIUS))
                 .text_size(px(13.))
                 .cursor_pointer()
+                .text_color(if active { foreground } else { muted })
                 .when(active, |item| item.bg(selection))
-                .when(!active, |item| item.hover(move |item| item.bg(hover)))
-                .child(svg().path(icon.asset_path()).size(px(14.)).text_color(muted))
+                .when(!active, |item| {
+                    item.hover(move |item| item.bg(hover).text_color(foreground))
+                })
+                .child(
+                    svg()
+                        .path(icon.asset_path())
+                        .size(px(15.))
+                        .text_color(if active { foreground } else { muted }),
+                )
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.open(section, cx)))
         });
@@ -160,12 +170,14 @@ impl Render for SettingsView {
             view.update(cx, |_, cx| cx.emit(SettingsEvent::Close))
         });
 
-        let sheet = menu_surface(cx)
-            .w(px(720.))
+        let sheet = panel(cx)
+            .rounded(px(18.))
+            .bg(background)
+            .shadow_lg()
+            .w(px(940.))
             .max_w_full()
-            .h(px(520.))
+            .h(px(660.))
             .max_h_full()
-            .flex()
             .flex_row()
             .child(
                 div()
@@ -173,44 +185,67 @@ impl Render for SettingsView {
                     .flex_col()
                     .flex_none()
                     .gap_0p5()
-                    .w(px(170.))
-                    .p_2()
+                    .w(px(210.))
+                    .p_3()
                     .border_r_1()
                     .border_color(border)
+                    .child(
+                        div()
+                            .px_2()
+                            .pt_1()
+                            .pb_3()
+                            .text_size(px(17.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(strings.settings),
+                    )
                     .children(navigation),
             )
             .child(
                 div()
-                    .flex()
-                    .flex_col()
+                    .relative()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_between()
-                            .px_4()
-                            .pt_2()
-                            .child(
-                                div()
-                                    .text_size(px(15.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
-                            .child(IconButton::new(Icon::X).on_click(close)),
-                    )
+                    .h_full()
                     .child(
                         div()
                             .id("settings-content")
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .px_4()
-                            .py_2()
+                            .size_full()
                             .overflow_y_scroll()
-                            .children(content),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_6()
+                                    .max_w(px(640.))
+                                    .px_8()
+                                    .py_8()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_size(px(24.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child(title),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.))
+                                                    .text_color(muted)
+                                                    .child(blurb),
+                                            ),
+                                    )
+                                    .children(content),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top_3()
+                            .right_3()
+                            .child(IconButton::new(Icon::X).on_click(close)),
                     ),
             );
 
@@ -223,7 +258,7 @@ impl Render for SettingsView {
             .items_center()
             .justify_center()
             .p_4()
-            .child(div().absolute().size_full().occlude())
-            .child(sheet.occlude())
+            .child(div().absolute().size_full().occlude().bg(gpui::black().opacity(0.4)))
+            .child(sheet)
     }
 }

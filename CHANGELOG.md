@@ -6,6 +6,11 @@ All notable changes to Littera are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Redesigned settings screen: a larger sheet with grouped cards, page descriptions,
+  segmented controls and keyboard shortcuts shown as keys. The window behind it is dimmed.
+
 ## [0.8.0] - 2026-12-13
 
 ### Added

@@ -4,7 +4,10 @@ use std::rc::Rc;
 
 use gpui::{AnyElement, App, AppContext, Context, Entity, Window, div, prelude::*, px};
 
-use super::{SettingsEvent, SettingsView, widgets::{choice, row}};
+use super::{
+    SettingsEvent, SettingsView,
+    widgets::{block, choice, field, group, group_with, header_action, note, row},
+};
 use crate::{
     i18n::t,
     config::oauth_apps::{self, OauthApps},
@@ -13,6 +16,7 @@ use crate::{
     ui::{
         components::{button::Button, text_input::TextInput},
         handler::Handler,
+        icons::Icon,
         theme::Theme,
     },
 };
@@ -135,57 +139,52 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn client_id_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(ids) = &self.client_ids else {
-            return Vec::new();
-        };
+    fn client_id_group(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let ids = self.client_ids.as_ref()?;
         let strings = t();
         let muted = cx.global::<Theme>().muted_foreground;
         let view = cx.entity();
         let save: Handler = Rc::new(move |_: &mut Window, cx: &mut App| {
             view.update(cx, |this, cx| this.save_client_ids(cx))
         });
-        let field = |label: &'static str, input: &Entity<TextInput>| {
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap_1()
-                .pt_2()
-                .child(div().text_size(px(11.)).child(label))
-                .child(input.clone())
-                .into_any_element()
-        };
-        vec![
-            div()
-                .pt_5()
-                .child(div().text_size(px(13.)).child(strings.oauth_setup))
-                .child(
+        Some(group(
+            strings.oauth_setup,
+            vec![
+                note(strings.oauth_setup_hint, cx),
+                block(
                     div()
-                        .text_size(px(11.))
-                        .text_color(muted)
-                        .child(strings.oauth_setup_hint),
-                )
-                .into_any_element(),
-            field(strings.google_client_id, &ids.google_id),
-            field(strings.google_client_secret, &ids.google_secret),
-            field(strings.microsoft_client_id, &ids.microsoft_id),
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_end()
-                .gap_3()
-                .pt_3()
-                .children(ids.saved.then(|| {
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(field(strings.google_client_id, ids.google_id.clone(), cx))
+                        .child(field(
+                            strings.google_client_secret,
+                            ids.google_secret.clone(),
+                            cx,
+                        ))
+                        .child(field(
+                            strings.microsoft_client_id,
+                            ids.microsoft_id.clone(),
+                            cx,
+                        )),
+                ),
+                block(
                     div()
-                        .text_size(px(12.))
-                        .text_color(muted)
-                        .child(strings.saved)
-                }))
-                .child(Button::new(strings.save, save).id("save-client-ids"))
-                .into_any_element(),
-        ]
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap_3()
+                        .children(ids.saved.then(|| {
+                            div()
+                                .text_size(px(12.))
+                                .text_color(muted)
+                                .child(strings.saved)
+                        }))
+                        .child(Button::new(strings.save, save).id("save-client-ids")),
+                ),
+            ],
+            cx,
+        ))
     }
 
     fn save_form(&mut self, cx: &mut Context<Self>) {
@@ -240,7 +239,6 @@ impl SettingsView {
             .items_center()
             .justify_end()
             .gap_3()
-            .pt_3()
             .children(
                 status.map(|(text, color)| {
                     div().text_size(px(12.)).text_color(color).child(text)
@@ -252,46 +250,47 @@ impl SettingsView {
 
     pub(super) fn accounts(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let strings = t();
-        let mut rows = vec![self.picker(cx)];
         let view = cx.entity();
-        let emit = |event: fn() -> SettingsEvent| -> Handler {
+        let add: Handler = {
             let view = view.clone();
             Rc::new(move |_: &mut Window, cx: &mut App| {
-                view.update(cx, |_, cx| cx.emit(event()))
+                view.update(cx, |_, cx| cx.emit(SettingsEvent::AddAccount))
             })
         };
-        let add = Button::new(strings.add_account, emit(|| SettingsEvent::AddAccount));
+        let add = header_action("add-account", Icon::Plus, strings.add_account, add, cx);
+        let mut groups = vec![group_with(
+            strings.choose_account,
+            Some(add),
+            vec![block(self.picker(cx))],
+            cx,
+        )];
 
-        let Some(form) = &self.form else {
-            rows.push(div().flex().pt_3().child(add).into_any_element());
-            rows.extend(self.client_id_rows(cx));
-            return rows;
-        };
-        let labelled = |label: &'static str, input: &Entity<TextInput>| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_size(px(11.)).child(label))
-                .child(input.clone())
-        };
-        let server = |label, host: &Entity<TextInput>, port: &Entity<TextInput>| {
-            div()
-                .flex()
-                .flex_none()
-                .gap_2()
-                .child(labelled(label, host).flex_1().min_w_0())
-                .child(labelled(strings.port, port).w(px(80.)))
-                .into_any_element()
-        };
-        rows.push(labelled(strings.name, &form.name).pt_2().into_any_element());
-        rows.push(server(strings.server, &form.imap_host, &form.imap_port));
-        rows.push(server(strings.smtp_server, &form.smtp_host, &form.smtp_port));
-        rows.push(self.save_bar(cx));
+        if let Some(form) = &self.form {
+            let server = |label, host: &Entity<TextInput>, port: &Entity<TextInput>| {
+                block(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(field(label, host.clone(), cx).flex_1().min_w_0())
+                        .child(field(strings.port, port.clone(), cx).w(px(88.))),
+                )
+            };
+            groups.push(group(
+                strings.group_identity,
+                vec![block(field(strings.name, form.name.clone(), cx))],
+                cx,
+            ));
+            groups.push(group(
+                strings.group_servers,
+                vec![
+                    server(strings.server, &form.imap_host, &form.imap_port),
+                    server(strings.smtp_server, &form.smtp_host, &form.smtp_port),
+                    block(self.save_bar(cx)),
+                ],
+                cx,
+            ));
 
-        let remove: Handler = {
-            let view = view.clone();
-            Rc::new(move |_: &mut Window, cx: &mut App| {
+            let remove: Handler = Rc::new(move |_: &mut Window, cx: &mut App| {
                 view.update(cx, |this, cx| {
                     let Some(form) = &mut this.form else { return };
                     if form.confirm_removal {
@@ -302,25 +301,20 @@ impl SettingsView {
                     }
                     cx.notify();
                 })
-            })
-        };
-        let remove_label = if form.confirm_removal {
-            strings.remove_account_confirm
-        } else {
-            strings.remove_account
-        };
-        rows.push(
-            div()
-                .flex()
-                .flex_none()
-                .justify_between()
-                .pt_3()
-                .child(add)
-                .child(Button::new(remove_label, remove))
-                .into_any_element(),
-        );
-        rows.extend(self.client_id_rows(cx));
-        rows
+            });
+            let remove_label = if form.confirm_removal {
+                strings.remove_account_confirm
+            } else {
+                strings.remove_account
+            };
+            groups.push(group(
+                strings.group_danger,
+                vec![block(div().flex().child(Button::new(remove_label, remove)))],
+                cx,
+            ));
+        }
+        groups.extend(self.client_id_group(cx));
+        groups
     }
 
     pub(super) fn writing(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -335,31 +329,40 @@ impl SettingsView {
                 (format!("{delay}s").into(), seconds == delay, pick)
             })
             .into();
-        let mut rows = vec![row(
-            strings.undo_send,
-            strings.undo_send_hint,
-            choice("undo", delays, cx),
+        let mut groups = vec![group(
+            strings.group_sending,
+            vec![row(
+                strings.undo_send,
+                strings.undo_send_hint,
+                choice("undo", delays, cx),
+                cx,
+            )],
             cx,
         )];
         if let Some(form) = &self.form {
-            let border = cx.global::<Theme>().border;
-            let signature = form.signature.clone();
-            rows.push(div().pt_3().child(strings.signature).into_any_element());
-            rows.push(self.picker(cx));
-            rows.push(
-                div()
-                    .flex_none()
-                    .h(px(120.))
-                    .mt_2()
-                    .p_2()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(border)
-                    .child(signature)
-                    .into_any_element(),
-            );
-            rows.push(self.save_bar(cx));
+            let (border, hover) = {
+                let theme = cx.global::<Theme>();
+                (theme.border, theme.hover)
+            };
+            groups.push(group(
+                strings.signature,
+                vec![
+                    block(self.picker(cx)),
+                    block(
+                        div()
+                            .h(px(140.))
+                            .p_2()
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(border)
+                            .bg(hover)
+                            .child(form.signature.clone()),
+                    ),
+                    block(self.save_bar(cx)),
+                ],
+                cx,
+            ));
         }
-        rows
+        groups
     }
 }
